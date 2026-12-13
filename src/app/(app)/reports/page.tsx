@@ -2,15 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Download } from "lucide-react";
 import { BarList } from "@/components/bar-list";
-import { DonutChart, MoneyFlowChart } from "@/components/charts";
+import { DonutChart, MoneyFlowChart } from "@/components/charts-lazy";
 import { FilterForm } from "@/components/filter-form";
 import { Card, CardHeader, Input, PageHeader, Select, StatCard } from "@/components/ui";
-import { billedByService, loadCashflow, monthlySeries, monthsInRange, receivablesAging, resolvePeriod } from "@/lib/analytics";
-import { COUNTED_EXPENSE_STATUSES, PAYMENT_SOURCE_LABEL } from "@/lib/constants";
+import { previousPeriod, resolvePeriod, seriesFromSummary } from "@/lib/analytics";
+import { billedByService, financeSummary, invoiceStats, projectStats } from "@/lib/rpc";
+import { PAYMENT_SOURCE_LABEL } from "@/lib/constants";
 import { getClientOptions, getSettings } from "@/lib/data";
 import { requireMember } from "@/lib/supabase/server";
-import type { InvoiceSummary, Project } from "@/lib/types";
-import { byId, cn, formatDate, groupSum, money, pctChange, sum } from "@/lib/utils";
+import type { Project } from "@/lib/types";
+import { byId, cn, formatDate, money, pctChange, sum } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Reports" };
 
@@ -42,55 +43,40 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const [settings, clients] = await Promise.all([getSettings(), getClientOptions()]);
   const cur = settings.currency;
   const period = resolvePeriod(sp.period ?? "this_fy", settings.fy_start_month, sp);
-  const months = monthsInRange(period.from, period.to);
+  const prev = previousPeriod(period.from, period.to);
 
-  // Same-length previous period for comparison
-  const lenDays = (Date.parse(period.to) - Date.parse(period.from)) / 86_400_000 + 1;
-  const prevTo = new Date(Date.parse(`${period.from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-  const prevFrom = new Date(Date.parse(`${prevTo}T00:00:00Z`) - (lenDays - 1) * 86_400_000).toISOString().slice(0, 10);
-
-  const [cash, prev, billed, { data: invRows }, { data: projectRows }, { data: allExp }, { data: time }, { data: comp }] = await Promise.all([
-    loadCashflow(supabase, period.from, period.to),
-    loadCashflow(supabase, prevFrom, prevTo),
+  const [cur0, prev0, billed, stats, pstats, { data: projectRows }] = await Promise.all([
+    financeSummary(supabase, period.from, period.to),
+    financeSummary(supabase, prev.from, prev.to),
     billedByService(supabase, period.from, period.to),
-    supabase.from("invoice_summary").select("*").neq("status", "void"),
-    supabase.from("projects").select("*"),
-    supabase.from("expenses").select("project_id, amount").in("status", COUNTED_EXPENSE_STATUSES).not("project_id", "is", null),
-    supabase.from("time_entries").select("project_id, member_id, minutes").not("project_id", "is", null),
-    supabase.from("member_compensation").select("member_id, hourly_cost"),
+    invoiceStats(supabase),
+    projectStats(supabase),
+    supabase.from("projects").select("id, name, client_id"),
   ]);
-  const invoices = (invRows ?? []) as InvoiceSummary[];
-  const projects = (projectRows ?? []) as Project[];
+  const projectMap = byId((projectRows ?? []) as Pick<Project, "id" | "name" | "client_id">[]);
   const clientMap = byId(clients);
 
-  const revenue = sum(cash.payments, (p) => p.amount);
-  const expenses = sum(cash.expenses, (e) => e.amount);
+  const revenue = cur0.revenue;
+  const expenses = cur0.expenses;
   const profit = revenue - expenses;
-  const prevRevenue = sum(prev.payments, (p) => p.amount);
-  const prevExpenses = sum(prev.expenses, (e) => e.amount);
-  const series = monthlySeries(months, cash.payments, cash.expenses);
-  const bySource = groupSum(cash.payments, (p) => p.source, (p) => p.amount);
-  const byCategory = [...groupSum(cash.expenses, (e) => e.category, (e) => e.amount).entries()].sort((a, b) => b[1] - a[1]);
-  const byClient = [...groupSum(cash.payments.filter((p) => p.client_id), (p) => p.client_id!, (p) => p.amount).entries()]
+  const prevRevenue = prev0.revenue;
+  const prevExpenses = prev0.expenses;
+  const series = seriesFromSummary(cur0);
+  const bySource = cur0.bySource;
+  const byCategory = [...cur0.byCategory.entries()].sort((a, b) => b[1] - a[1]);
+  const byClient = [...cur0.byClient.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([id, value]) => ({ label: clientMap.get(id)?.name ?? "Unknown", value, href: `/clients/${id}` }));
-  const aging = receivablesAging(invoices);
+  const aging = stats.aging;
 
-  // Project profitability (all-time, for projects with any billing)
-  const rate = new Map((comp ?? []).map((c) => [c.member_id as string, Number(c.hourly_cost)]));
-  const invByProject = new Map<string, InvoiceSummary[]>();
-  for (const i of invoices) if (i.project_id && i.payment_status !== "draft") invByProject.set(i.project_id, [...(invByProject.get(i.project_id) ?? []), i]);
-  const expByProject = groupSum(allExp ?? [], (e) => e.project_id!, (e) => Number(e.amount));
-  const labourByProject = groupSum(time ?? [], (t) => t.project_id!, (t) => (t.minutes / 60) * (rate.get(t.member_id) ?? 0));
-  const profitability = projects
-    .map((p) => {
-      const inv = invByProject.get(p.id) ?? [];
-      const billedEx = sum(inv, (i) => i.subtotal - i.discount);
-      const cost = (expByProject.get(p.id) ?? 0) + (labourByProject.get(p.id) ?? 0);
-      return { p, billedEx, received: sum(inv, (i) => i.amount_paid), cost, profit: billedEx - cost };
+  // Project profitability (all-time): billed ex-tax − project expenses − labour (hours × internal cost)
+  const profitability = [...pstats.entries()]
+    .map(([id, st]) => {
+      const cost = st.expenses + st.labour_cost;
+      return { p: projectMap.get(id), id, billedEx: st.billed, received: st.received, cost, profit: st.billed - cost };
     })
-    .filter((r) => r.billedEx > 0 || r.cost > 0)
+    .filter((r) => r.p && (r.billedEx > 0 || r.cost > 0))
     .sort((a, b) => b.profit - a.profit);
 
   const qs = new URLSearchParams({ from: period.from, to: period.to }).toString();
@@ -248,13 +234,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
-                {profitability.slice(0, 25).map(({ p, billedEx, received, cost, profit: pr }) => (
-                  <tr key={p.id}>
+                {profitability.slice(0, 25).map(({ p, id, billedEx, received, cost, profit: pr }) => (
+                  <tr key={id}>
                     <td className="px-5 py-2">
-                      <Link href={`/projects/${p.id}`} className="font-medium text-zinc-900 hover:text-indigo-600">
-                        {p.name}
+                      <Link href={`/projects/${id}`} className="font-medium text-zinc-900 hover:text-indigo-600">
+                        {p!.name}
                       </Link>
-                      <p className="text-xs text-zinc-500">{p.client_id ? clientMap.get(p.client_id)?.name : "Internal"}</p>
+                      <p className="text-xs text-zinc-500">{p!.client_id ? clientMap.get(p!.client_id)?.name : "Internal"}</p>
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(billedEx, cur)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{money(received, cur)}</td>

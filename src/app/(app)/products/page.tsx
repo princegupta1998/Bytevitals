@@ -7,10 +7,11 @@ import { FormDialog } from "@/components/form-dialog";
 import { Badge, Button, Card, EmptyState, PageHeader, PersonChip, StatCard } from "@/components/ui";
 import { PRICING_MODEL_LABEL, PRODUCT_STATUSES } from "@/lib/constants";
 import { getMemberOptions, getSettings } from "@/lib/data";
+import { financeSummary } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Product } from "@/lib/types";
-import { addMonths, byId, formatDate, groupSum, hostname, money, monthStart, num, todayISO } from "@/lib/utils";
+import { addMonths, byId, formatDate, hostname, money, monthStart, num, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Products & tools" };
 
@@ -20,15 +21,16 @@ export default async function ProductsPage() {
   const { supabase, member } = await requireMember();
   const manage = can(member.role, "products.manage");
   const finance = can(member.role, "finance.view");
-  const [{ currency }, members, { data }] = await Promise.all([getSettings(), getMemberOptions(), supabase.from("products").select("*").order("name")]);
+  const yearAgo = addMonths(monthStart(todayISO()), -11);
+  const [{ currency }, members, { data }, summary] = await Promise.all([
+    getSettings(),
+    getMemberOptions(),
+    supabase.from("products").select("*").order("name"),
+    finance ? financeSummary(supabase, yearAgo, todayISO()) : Promise.resolve(null),
+  ]);
   const products = ((data ?? []) as Product[]).sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
   const memberMap = byId(members);
-
-  const yearAgo = addMonths(monthStart(todayISO()), -11);
-  const { data: pay } = finance
-    ? await supabase.from("payments").select("product_id, amount").eq("source", "product").gte("received_on", yearAgo)
-    : { data: [] as { product_id: string; amount: number }[] };
-  const revenue = groupSum(pay ?? [], (p) => p.product_id ?? "", (p) => p.amount);
+  const revenue = summary?.byProduct ?? new Map<string, number>();
 
   const live = products.filter((p) => ["live", "beta"].includes(p.status));
   const mrr = live.reduce((a, p) => a + p.mrr, 0);

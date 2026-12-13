@@ -50,6 +50,12 @@ export async function updateSettings(fd: FormData) {
       bank_details: str(fd, "bank_details"),
       invoice_notes: str(fd, "invoice_notes"),
     });
+    // The next number must not reuse one that already exists for this prefix.
+    const { data: used } = await supabase.from("invoices").select("number").like("number", `${v.invoice_prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    const highest = Math.max(0, ...(used ?? []).map((r) => Number(r.number.slice(v.invoice_prefix.length))).filter((n) => Number.isInteger(n)));
+    if (v.next_invoice_number <= highest) {
+      throw new Error(`Next invoice number must be higher than ${v.invoice_prefix}${highest}, which is already used`);
+    }
     const { error } = await supabase.from("company_settings").update(v).eq("id", 1);
     if (error) throw error;
     await logActivity(supabase, { entity_type: "settings", action: "updated", summary: "Updated company settings" });

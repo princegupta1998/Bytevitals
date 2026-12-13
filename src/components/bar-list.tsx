@@ -21,7 +21,7 @@ export function BarList({
     format === "money" ? money(n, currency) : format === "hours" ? `${(n / 60).toFixed(1)}h` : new Intl.NumberFormat("en-IN").format(n);
   return (
     <ul className="space-y-2.5">
-      {items.map((i) => {
+      {items.map((i, idx) => {
         const label = i.href ? (
           <Link href={i.href} className="truncate hover:text-indigo-600 hover:underline">
             {i.label}
@@ -30,7 +30,7 @@ export function BarList({
           <span className="truncate">{i.label}</span>
         );
         return (
-          <li key={i.label} className="text-sm">
+          <li key={`${i.href ?? i.label}-${idx}`} className="text-sm">
             <div className="mb-1 flex items-baseline justify-between gap-3">
               <span className="flex min-w-0 items-baseline gap-1.5 text-zinc-700">
                 {label}

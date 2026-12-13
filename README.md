@@ -81,6 +81,26 @@ cp .env.example .env.local
 
 Reusing the Supabase project that ran WorkLog? Run [`supabase/reset-from-worklog.sql`](supabase/reset-from-worklog.sql) **instead of** `schema.sql`. It deletes the old WorkLog tables and data (login users are kept) and installs ByteVitals in one go. On a brand-new project, use `schema.sql`.
 
+## ⬆️ Updating an existing install
+
+When a new file appears in [`supabase/migrations/`](supabase/migrations), run it once in the Supabase SQL Editor **before** pushing the new code. Then run [`supabase/verify-install.sql`](supabase/verify-install.sql) — every row should be ✅.
+
+## 🧪 Testing
+
+```bash
+npm test          # 113 unit + database tests (Vitest + PGlite, no Supabase needed)
+npm run check     # lint + typecheck + tests
+```
+
+Database tests install the real `schema.sql` into an in-memory Postgres and sign in as each role to prove the permissions. See [`docs/QA-REPORT.md`](docs/QA-REPORT.md) for the latest test report and a manual checklist.
+
+## ⚡ Speed: match regions
+
+Vercel runs functions in Washington D.C. (`iad1`) by default. Put them next to your database:
+
+1. Find your database region: Supabase → **Project Settings → Infrastructure**, or look at the `POSTGRES_POOLER_HOST` value in Vercel — e.g. `aws-0-ap-south-1.pooler.supabase.com` means `ap-south-1` = Mumbai.
+2. Vercel → project → **Settings → Functions → Function Regions** → pick the matching region (`ap-south-1` Mumbai → `bom1`, `ap-southeast-1` Singapore → `sin1`, `eu-central-1` Frankfurt → `fra1`, `us-east-1` N. Virginia → `iad1`) → Save → redeploy.
+
 ## ▲ Deploy
 
 Import the repo in Vercel (e.g. as `bytevitals`), add the env vars, deploy, then in Supabase go to Authentication → **URL Configuration** and set the Site URL to your domain.

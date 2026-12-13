@@ -5,10 +5,11 @@ import { FilterForm } from "@/components/filter-form";
 import { Badge, buttonClass, EmptyState, Input, LinkTabs, PageHeader, Select, StatCard } from "@/components/ui";
 import { INVOICE_STATUS_LABEL, INVOICE_STATUS_TONE } from "@/lib/constants";
 import { getClientOptions, getSettings } from "@/lib/data";
+import { financeSummary, invoiceStats } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { InvoiceSummary } from "@/lib/types";
-import { byId, cn, escapeFilter, formatDate, money, monthKey, relativeDays, sum, todayISO } from "@/lib/utils";
+import { byId, cn, likePattern, orLike, formatDate, money, monthKey, relativeDays, sum, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Invoices" };
 
@@ -16,28 +17,28 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   const { supabase, member } = await requireMember("invoices.view");
   const sp = await searchParams;
   const status = sp.status ?? "all";
-  const [{ currency }, clients, { data }, { data: monthPays }] = await Promise.all([
-    getSettings(),
-    getClientOptions(),
-    supabase.from("invoice_summary").select("*").order("issue_date", { ascending: false }).order("number", { ascending: false }),
-    can(member.role, "finance.view")
-      ? supabase.from("payments").select("amount").eq("source", "invoice").gte("received_on", `${monthKey(todayISO())}-01`)
-      : Promise.resolve({ data: [] as { amount: number }[] }),
-  ]);
-  const all = (data ?? []) as InvoiceSummary[];
-  const clientMap = byId(clients);
   const today = todayISO();
+  const clients = await getClientOptions();
+  const LIMIT = 500;
 
-  const unpaid = all.filter((i) => ["sent", "partial", "overdue"].includes(i.payment_status));
-  const overdue = all.filter((i) => i.payment_status === "overdue");
-  let rows = all;
-  if (status === "unpaid") rows = unpaid;
-  else if (status !== "all") rows = all.filter((i) => i.payment_status === status);
-  if (sp.client) rows = rows.filter((i) => i.client_id === sp.client);
+  let q = supabase.from("invoice_summary").select("*").order("issue_date", { ascending: false }).order("number", { ascending: false }).limit(LIMIT);
+  if (status === "unpaid") q = q.in("payment_status", ["sent", "partial", "overdue"]);
+  else if (status !== "all") q = q.eq("payment_status", status);
+  if (sp.client) q = q.eq("client_id", sp.client);
   if (sp.q) {
-    const t = escapeFilter(sp.q).toLowerCase().replace(/\\/g, "");
-    rows = rows.filter((i) => i.number.toLowerCase().includes(t) || (clientMap.get(i.client_id)?.name ?? "").toLowerCase().includes(t));
+    const t = orLike(sp.q);
+    const matchingClients = clients.filter((c) => c.name.toLowerCase().includes(sp.q!.trim().toLowerCase())).map((c) => c.id).slice(0, 50);
+    q = matchingClients.length ? q.or(`number.ilike.${t},client_id.in.(${matchingClients.join(",")})`) : q.ilike("number", likePattern(sp.q));
   }
+
+  const [{ currency }, { data }, stats, month] = await Promise.all([
+    getSettings(),
+    q,
+    invoiceStats(supabase),
+    can(member.role, "finance.view") ? financeSummary(supabase, `${monthKey(today)}-01`, today) : Promise.resolve(null),
+  ]);
+  const rows = (data ?? []) as InvoiceSummary[];
+  const clientMap = byId(clients);
 
   const tab = (key: string, label: string, count?: number) => ({ key, label, count, href: key === "all" ? "/invoices" : `/invoices?status=${key}` });
 
@@ -56,18 +57,18 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
       />
 
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard label="Outstanding" value={money(sum(unpaid, (i) => i.balance), currency)} hint={`${unpaid.length} invoices`} href="/invoices?status=unpaid" />
-        <StatCard label="Overdue" value={money(sum(overdue, (i) => i.balance), currency)} hint={`${overdue.length} invoices`} href="/invoices?status=overdue" />
-        <StatCard label="Collected this month" value={money(sum(monthPays ?? [], (p) => p.amount), currency)} />
-        <StatCard label="Drafts" value={all.filter((i) => i.payment_status === "draft").length} href="/invoices?status=draft" />
+        <StatCard label="Outstanding" value={money(stats.outstanding, currency)} hint={`${stats.outstanding_count} invoices`} href="/invoices?status=unpaid" />
+        <StatCard label="Overdue" value={money(stats.overdue, currency)} hint={`${stats.overdue_count} invoices`} href="/invoices?status=overdue" />
+        <StatCard label="Collected this month" value={month ? money(month.bySource.get("invoice") ?? 0, currency) : "—"} />
+        <StatCard label="Drafts" value={stats.drafts} href="/invoices?status=draft" />
       </div>
 
       <LinkTabs
         active={status}
         tabs={[
-          tab("all", "All", all.length),
-          tab("unpaid", "Unpaid", unpaid.length),
-          tab("overdue", "Overdue", overdue.length),
+          tab("all", "All", stats.total_count),
+          tab("unpaid", "Unpaid", stats.outstanding_count),
+          tab("overdue", "Overdue", stats.overdue_count),
           tab("paid", "Paid"),
           tab("draft", "Drafts"),
           tab("void", "Void"),
@@ -137,7 +138,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={5}>{rows.length} invoices</td>
+                <td colSpan={5}>
+                  {rows.length} invoices{rows.length === LIMIT && ` (showing the latest ${LIMIT} — narrow with filters or export from Reports)`}
+                </td>
                 <td className="num">{money(sum(rows.filter((r) => r.payment_status !== "void"), (r) => r.total), currency)}</td>
                 <td className="num">{money(sum(rows.filter((r) => !["void", "draft"].includes(r.payment_status)), (r) => r.balance), currency)}</td>
               </tr>

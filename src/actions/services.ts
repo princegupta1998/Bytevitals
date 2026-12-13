@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 import { BILLING_TYPES } from "@/lib/constants";
-import { deleteRow, insertRow, list, nameOf, num, run, str, bool, updateRow } from "./helpers";
+import { bool, deleteRow, insertRow, lines, nameOf, num, run, str, updateRow } from "./helpers";
 
 const schema = z.object({
   category: z.string().min(1, "Choose a category").max(100),
@@ -28,7 +28,7 @@ function parse(fd: FormData) {
     unit: str(fd, "unit"),
     cost_estimate: num(fd, "cost_estimate") ?? 0,
     delivery_days: num(fd, "delivery_days"),
-    features: list(fd, "features"),
+    features: lines(fd, "features"),
     is_active: fd.has("is_active_present") ? bool(fd, "is_active") : true,
     sort_order: num(fd, "sort_order") ?? 0,
   });

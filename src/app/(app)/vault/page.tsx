@@ -10,7 +10,7 @@ import { getClientOptions, getProjectOptions } from "@/lib/data";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Credential, CredentialShare } from "@/lib/types";
-import { byId, escapeFilter } from "@/lib/utils";
+import { byId, orLike } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Credential vault" };
 
@@ -25,8 +25,8 @@ export default async function VaultPage({ searchParams }: { searchParams: Promis
   else if (sp.client) q = q.eq("client_id", sp.client);
   if (sp.kind) q = q.eq("kind", sp.kind);
   if (sp.q) {
-    const t = escapeFilter(sp.q);
-    q = q.or(`label.ilike.%${t}%,username.ilike.%${t}%,login_url.ilike.%${t}%`);
+    const t = orLike(sp.q);
+    q = q.or(`label.ilike.${t},username.ilike.${t},login_url.ilike.${t}`);
   }
   const [{ data }, { data: shareRows }] = await Promise.all([q, supabase.from("credential_shares").select("*").order("shared_at", { ascending: false })]);
   const creds = (data ?? []) as Credential[];

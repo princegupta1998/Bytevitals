@@ -10,7 +10,7 @@ import { getClientOptions, getMemberOptions, getServiceOptions, getSettings } fr
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Lead } from "@/lib/types";
-import { byId, cn, formatDate, money, monthKey, relativeDays, todayISO } from "@/lib/utils";
+import { byId, cn, formatDate, money, monthKey, relativeDays, todayISO, TZ } from "@/lib/utils";
 import { ConvertLeadDialog } from "./convert-dialog";
 
 export const metadata: Metadata = { title: "Leads & pipeline" };
@@ -26,7 +26,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
     getMemberOptions(),
     getServiceOptions(),
     getClientOptions(),
-    supabase.from("leads").select("*").order("updated_at", { ascending: false }),
+    supabase.from("leads").select("*").order("updated_at", { ascending: false }).limit(2000),
   ]);
   const leads = (data ?? []) as Lead[];
   const memberMap = byId(members);
@@ -37,7 +37,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
   const open = leads.filter((l) => (OPEN as readonly string[]).includes(l.stage));
   const won = leads.filter((l) => l.stage === "won");
   const lost = leads.filter((l) => l.stage === "lost");
-  const wonThisMonth = won.filter((l) => monthKey(l.updated_at.slice(0, 10)) === thisMonth);
+  const wonThisMonth = won.filter((l) => monthKey(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(l.closed_at ?? l.updated_at))) === thisMonth);
   const pipeline = open.reduce((a, l) => a + l.estimated_value, 0);
   const weighted = open.reduce((a, l) => a + (l.estimated_value * l.probability) / 100, 0);
   const winRate = won.length + lost.length ? (won.length / (won.length + lost.length)) * 100 : null;
@@ -145,6 +145,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
                               <div className="flex items-center">
                                 <ConvertLeadDialog lead={l} clients={clients} action={convertLead.bind(null, l.id)} />
                                 {editDialog(l)}
+                                <ConfirmAction title="Delete lead" description={`Delete “${l.title}”? This can't be undone.`} action={deleteLead.bind(null, l.id)} />
                               </div>
                             )}
                           </div>
@@ -188,7 +189,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
                       <td className="px-3 py-2.5">
                         <PersonChip name={l.owner_id ? memberMap.get(l.owner_id)?.full_name : null} />
                       </td>
-                      <td className="px-3 py-2.5 text-zinc-500">{formatDate(l.updated_at)}</td>
+                      <td className="px-3 py-2.5 text-zinc-500">{formatDate(l.closed_at ?? l.updated_at)}</td>
                       <td className="px-3 py-2.5 text-zinc-600">
                         {view === "lost" ? l.lost_reason ?? "—" : <Badge tone={LEAD_STAGE_TONE[l.stage]}>{LEAD_STAGE_LABEL[l.stage]}</Badge>}
                       </td>

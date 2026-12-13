@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { KeyRound, Pencil, UserCheck, UserX, Wallet } from "lucide-react";
 import { changeOwnPassword, resetMemberPassword, setCompensation, setMemberStatus, updateMember } from "@/actions/team";
-import { ColumnChart } from "@/components/charts";
+import { ColumnChart } from "@/components/charts-lazy";
 import { ActionButton, ConfirmAction } from "@/components/client-bits";
 import { FormGrid, MoneyField, TextField } from "@/components/fields";
 import { MemberFields } from "@/components/forms/member-form";
@@ -11,10 +11,11 @@ import { FormDialog } from "@/components/form-dialog";
 import { Avatar, Badge, Button, Card, CardHeader, DL, PageHeader, StatCard } from "@/components/ui";
 import { EMPLOYMENT_LABEL, PROJECT_STATUS_LABEL, PROJECT_STATUS_TONE, ROLE_LABEL, ROLE_TONE, TASK_STATUS_LABEL, TASK_STATUS_TONE } from "@/lib/constants";
 import { getSettings } from "@/lib/data";
+import { timeSummary } from "@/lib/rpc";
 import { can, canEditMember } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Compensation, Member, Project, Task } from "@/lib/types";
-import { addMonths, formatDate, formatMinutes, lastMonths, money, monthKey, monthLabel, monthStart, sum, todayISO } from "@/lib/utils";
+import { addMonths, formatDate, formatMinutes, lastMonths, money, monthKey, monthLabel, monthStart, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Team member" };
 
@@ -37,7 +38,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
     supabase.from("tasks").select("*").eq("assignee_id", id).neq("status", "done").order("due_date", { nullsFirst: false }).limit(20),
     supabase.from("project_members").select("project_id").eq("member_id", id),
     supabase.from("projects").select("id").eq("manager_id", id),
-    seeTime ? supabase.from("time_entries").select("work_date, minutes, billable").eq("member_id", id).gte("work_date", since) : Promise.resolve({ data: [] }),
+    seeTime ? timeSummary(supabase, since, todayISO(), { member: id }) : Promise.resolve(null),
     salaries ? supabase.from("member_compensation").select("*").eq("member_id", id).maybeSingle<Compensation>() : Promise.resolve({ data: null }),
   ]);
   const projectIds = [...new Set([...(pm ?? []).map((r) => r.project_id), ...(managed ?? []).map((r) => r.id)])];
@@ -46,12 +47,11 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
     : { data: [] };
   const tasks = (taskRows ?? []) as Task[];
   const projects = (projectRows ?? []) as Project[];
-  const time = (timeRes.data ?? []) as { work_date: string; minutes: number; billable: boolean }[];
   const comp = compRes.data as Compensation | null;
   const thisMonth = monthKey(todayISO());
   const months = lastMonths(6);
-  const chart = months.map((k) => ({ label: monthLabel(k), value: Math.round((sum(time.filter((t) => monthKey(t.work_date) === k), (t) => t.minutes) / 60) * 10) / 10 }));
-  const monthMin = sum(time.filter((t) => monthKey(t.work_date) === thisMonth), (t) => t.minutes);
+  const chart = months.map((k) => ({ label: monthLabel(k), value: Math.round(((timeRes?.byMonth.get(k) ?? 0) / 60) * 10) / 10 }));
+  const monthMin = timeRes?.byMonth.get(thisMonth) ?? 0;
 
   return (
     <>

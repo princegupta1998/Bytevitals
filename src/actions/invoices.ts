@@ -4,7 +4,8 @@ import { z } from "zod";
 import { logActivity } from "@/lib/activity";
 import { PAYMENT_METHODS } from "@/lib/constants";
 import type { ActionResult } from "@/lib/types";
-import { money, round2, todayISO } from "@/lib/utils";
+import { invoiceTotals, lineAmount } from "@/lib/invoice-math";
+import { addDays, money, todayISO } from "@/lib/utils";
 import { date, num, optionalUuid, run, str, uuid } from "./helpers";
 
 const itemSchema = z.object({
@@ -53,13 +54,12 @@ function parse(fd: FormData) {
     description: it.description,
     quantity: it.quantity,
     unit_price: it.unit_price,
-    amount: round2(it.quantity * it.unit_price),
+    amount: lineAmount(it.quantity, it.unit_price),
     sort_order: i,
   }));
-  const subtotal = round2(lines.reduce((a, l) => a + l.amount, 0));
-  if (v.discount > subtotal) throw new Error("Discount can't be more than the subtotal");
-  const taxable = subtotal - v.discount;
-  const tax_amount = round2((taxable * v.tax_rate) / 100);
+  const totals = invoiceTotals(lines, 0, v.tax_rate);
+  if (v.discount > totals.subtotal) throw new Error("Discount can't be more than the subtotal");
+  const { subtotal, taxAmount: tax_amount, total } = invoiceTotals(lines, v.discount, v.tax_rate);
   return {
     header: {
       client_id: v.client_id,
@@ -73,53 +73,30 @@ function parse(fd: FormData) {
       status: v.status,
       subtotal,
       tax_amount,
-      total: round2(taxable + tax_amount),
+      total,
     },
     lines,
   };
 }
 
-/** Create (id = null) or update an invoice and its line items. Returns the invoice id. */
+/**
+ * Create (id = null) or update an invoice and its line items in ONE database
+ * transaction (save_invoice), so a failure can never leave an invoice half-saved.
+ */
 export async function saveInvoice(id: string | null, fd: FormData): Promise<ActionResult<string>> {
   return run<string>("finance.manage", async ({ supabase }) => {
+    if (id) uuid.parse(id);
     const { header, lines } = parse(fd);
-    const { data: settings } = await supabase.from("company_settings").select("currency").eq("id", 1).single();
-
-    let invoiceId = id;
-    let number: string;
-    if (!invoiceId) {
-      const { data: n, error: nErr } = await supabase.rpc("next_invoice_number");
-      if (nErr) throw nErr;
-      number = n as string;
-      const { data, error } = await supabase
-        .from("invoices")
-        .insert({ ...header, number, currency: settings?.currency ?? "INR" })
-        .select("id")
-        .single();
-      if (error) throw error;
-      invoiceId = data.id as string;
-    } else {
-      uuid.parse(invoiceId);
-      const { data: existing } = await supabase.from("invoices").select("number, status").eq("id", invoiceId).single();
-      if (!existing) throw new Error("Invoice not found");
-      if (existing.status === "void") throw new Error("Void invoices can't be edited");
-      number = existing.number;
-      const { error } = await supabase.from("invoices").update(header).eq("id", invoiceId);
-      if (error) throw error;
-      const { error: delErr } = await supabase.from("invoice_items").delete().eq("invoice_id", invoiceId);
-      if (delErr) throw delErr;
-    }
-
-    const { error: itemsErr } = await supabase.from("invoice_items").insert(lines.map((l) => ({ ...l, invoice_id: invoiceId })));
-    if (itemsErr) throw itemsErr;
-
+    const { data: invoiceId, error } = await supabase.rpc("save_invoice", { p_id: id, p_header: header, p_items: lines });
+    if (error) throw error;
+    const { data: inv } = await supabase.from("invoices").select("number, currency").eq("id", invoiceId).single();
     await logActivity(supabase, {
       entity_type: "invoice",
-      entity_id: invoiceId,
+      entity_id: invoiceId as string,
       action: id ? "updated" : "created",
-      summary: `${id ? "Updated" : "Created"} invoice ${number} (${money(header.total, settings?.currency ?? "INR")})`,
+      summary: `${id ? "Updated" : "Created"} invoice ${inv?.number ?? ""} (${money(header.total, inv?.currency ?? "INR")})`,
     });
-    return { ok: true, data: invoiceId, message: id ? "Invoice updated" : `Invoice ${number} created` };
+    return { ok: true, data: invoiceId as string, message: id ? "Invoice updated" : `Invoice ${inv?.number ?? ""} created` };
   });
 }
 
@@ -149,41 +126,32 @@ export async function deleteInvoice(id: string) {
 export async function duplicateInvoice(id: string) {
   return run<string>("finance.manage", async ({ supabase }) => {
     uuid.parse(id);
-    const [{ data: inv, error }, { data: items }] = await Promise.all([
+    const [{ data: inv, error }, { data: items }, { data: settings }] = await Promise.all([
       supabase.from("invoices").select("*").eq("id", id).single(),
-      supabase.from("invoice_items").select("service_id, description, quantity, unit_price, amount, sort_order").eq("invoice_id", id),
+      supabase.from("invoice_items").select("service_id, description, quantity, unit_price, amount").eq("invoice_id", id).order("sort_order"),
+      supabase.from("company_settings").select("payment_terms_days").eq("id", 1).single(),
     ]);
     if (error) throw error;
-    const { data: settings } = await supabase.from("company_settings").select("payment_terms_days").eq("id", 1).single();
-    const { data: number, error: nErr } = await supabase.rpc("next_invoice_number");
-    if (nErr) throw nErr;
     const today = todayISO();
-    const due = new Date(`${today}T00:00:00Z`);
-    due.setUTCDate(due.getUTCDate() + (settings?.payment_terms_days ?? 15));
-    const { data: created, error: insErr } = await supabase
-      .from("invoices")
-      .insert({
-        number,
-        client_id: inv.client_id,
-        project_id: inv.project_id,
-        issue_date: today,
-        due_date: due.toISOString().slice(0, 10),
-        status: "draft",
-        subtotal: inv.subtotal,
-        discount: inv.discount,
-        tax_rate: inv.tax_rate,
-        tax_amount: inv.tax_amount,
-        total: inv.total,
-        currency: inv.currency,
-        notes: inv.notes,
-        terms: inv.terms,
-      })
-      .select("id")
-      .single();
-    if (insErr) throw insErr;
-    if (items?.length) await supabase.from("invoice_items").insert(items.map((i) => ({ ...i, invoice_id: created.id })));
-    await logActivity(supabase, { entity_type: "invoice", entity_id: created.id, action: "created", summary: `Duplicated ${inv.number} as ${number}` });
-    return { ok: true, data: created.id as string, message: `Created draft ${number}` };
+    const header = {
+      client_id: inv.client_id,
+      project_id: inv.project_id ?? "",
+      issue_date: today,
+      due_date: addDays(today, settings?.payment_terms_days ?? 15),
+      status: "draft",
+      subtotal: inv.subtotal,
+      discount: inv.discount,
+      tax_rate: inv.tax_rate,
+      tax_amount: inv.tax_amount,
+      total: inv.total,
+      notes: inv.notes,
+      terms: inv.terms,
+    };
+    const { data: newId, error: e2 } = await supabase.rpc("save_invoice", { p_id: null, p_header: header, p_items: items ?? [] });
+    if (e2) throw e2;
+    const { data: created } = await supabase.from("invoices").select("number").eq("id", newId).single();
+    await logActivity(supabase, { entity_type: "invoice", entity_id: newId as string, action: "created", summary: `Duplicated ${inv.number} as ${created?.number}` });
+    return { ok: true, data: newId as string, message: `Created draft ${created?.number}` };
   });
 }
 

@@ -11,7 +11,7 @@ import { PRIORITIES, PRIORITY_LABEL, PRIORITY_TONE, TASK_STATUSES } from "@/lib/
 import { getMemberOptions, getProjectOptions } from "@/lib/data";
 import { requireMember } from "@/lib/supabase/server";
 import type { Task } from "@/lib/types";
-import { byId, cn, escapeFilter, formatDate, formatMinutes, relativeDays, todayISO } from "@/lib/utils";
+import { byId, cn, likePattern, formatDate, formatMinutes, relativeDays, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Tasks" };
 
@@ -35,7 +35,7 @@ export default async function TasksPage({
   if (sp.priority) q = q.eq("priority", sp.priority);
   if (sp.project) q = q.eq("project_id", sp.project);
   if (sp.assignee && scope === "all") q = q.eq("assignee_id", sp.assignee);
-  if (sp.q) q = q.ilike("title", `%${escapeFilter(sp.q)}%`);
+  if (sp.q) q = q.ilike("title", likePattern(sp.q));
   const { data } = await q;
   const tasks = (data ?? []) as Task[];
   const memberMap = byId(members);

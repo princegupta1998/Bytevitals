@@ -8,6 +8,7 @@ import { FormDialog } from "@/components/form-dialog";
 import { Avatar, Badge, Button, Card, CardHeader, LinkTabs, PageHeader, StatCard } from "@/components/ui";
 import { EMPLOYMENT_LABEL, ROLE_LABEL, ROLE_TONE } from "@/lib/constants";
 import { getSettings } from "@/lib/data";
+import { timeSummary } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Member } from "@/lib/types";
@@ -23,15 +24,15 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
   const [{ currency }, { data }, { data: tasks }, timeRes, compRes] = await Promise.all([
     getSettings(),
     supabase.from("members").select("*").order("full_name"),
-    supabase.from("tasks").select("assignee_id").neq("status", "done"),
-    can(member.role, "time.viewAll") ? supabase.from("time_entries").select("member_id, minutes").gte("work_date", monthStart(todayISO())) : Promise.resolve({ data: [] }),
+    supabase.from("tasks").select("assignee_id").neq("status", "done").not("assignee_id", "is", null).limit(5000),
+    can(member.role, "time.viewAll") ? timeSummary(supabase, monthStart(todayISO()), todayISO()) : Promise.resolve(null),
     salaries ? supabase.from("member_compensation").select("member_id, monthly_salary") : Promise.resolve({ data: [] }),
   ]);
   const everyone = (data ?? []) as Member[];
   const active = everyone.filter((m) => m.status === "active");
   const list = show === "inactive" ? everyone.filter((m) => m.status === "inactive") : active;
   const openTasks = groupSum(tasks ?? [], (t) => t.assignee_id ?? "", () => 1);
-  const hours = groupSum(timeRes.data ?? [], (t) => t.member_id, (t) => t.minutes);
+  const hours = new Map([...(timeRes?.byMember ?? new Map<string, { minutes: number }>()).entries()].map(([k, v]) => [k, v.minutes]));
   const salary = new Map((compRes.data ?? []).map((c) => [c.member_id as string, Number(c.monthly_salary)]));
   const byDept = [...groupSum(active, (m) => m.department ?? "Unassigned", () => 1).entries()].sort((a, b) => b[1] - a[1]);
   const payroll = active.reduce((a, m) => a + (salary.get(m.id) ?? 0), 0);

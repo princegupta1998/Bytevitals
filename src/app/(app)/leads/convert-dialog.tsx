@@ -48,7 +48,6 @@ export function ConvertLeadDialog({
             toast.success(res.message ?? "Converted");
             setOpen(false);
             if (res.data) router.push(res.data);
-            else router.refresh();
           });
         }}
       >

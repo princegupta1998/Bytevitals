@@ -8,7 +8,9 @@ import { FilterForm } from "@/components/filter-form";
 import { FormDialog } from "@/components/form-dialog";
 import { Badge, Button, EmptyState, Input, PageHeader, Select, StatCard } from "@/components/ui";
 import { PAYMENT_METHOD_LABEL, PAYMENT_METHODS, PAYMENT_SOURCE_LABEL, PAYMENT_SOURCES } from "@/lib/constants";
+import { fyStart as fyStartOf } from "@/lib/analytics";
 import { getClientOptions, getSettings } from "@/lib/data";
+import { financeSummary } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Payment } from "@/lib/types";
@@ -25,31 +27,29 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   const from = sp.from ?? addMonths(thisMonth, -2);
   const to = sp.to ?? today;
 
-  const [settings, clients, { data: products }, { data: recent }, { data: invoices }] = await Promise.all([
-    getSettings(),
-    getClientOptions(),
-    supabase.from("products").select("id, name").order("name"),
-    supabase.from("payments").select("amount, received_on").gte("received_on", lastMonth),
-    supabase.from("invoices").select("id, number"),
-  ]);
-  const fyStartMonth = settings.fy_start_month;
-  const [y, mo] = today.split("-").map(Number);
-  const fyStart = `${mo >= fyStartMonth ? y : y - 1}-${String(fyStartMonth).padStart(2, "0")}-01`;
-  const { data: fyRows } = await supabase.from("payments").select("amount").gte("received_on", fyStart);
+  const settings = await getSettings();
+  const fyStart = fyStartOf(today, settings.fy_start_month);
+  const LIMIT = 1000;
 
-  let q = supabase.from("payments").select("*").gte("received_on", from).lte("received_on", to).order("received_on", { ascending: false });
+  let q = supabase.from("payments").select("*, invoices(number)").gte("received_on", from).lte("received_on", to).order("received_on", { ascending: false }).limit(LIMIT);
   if (sp.source) q = q.eq("source", sp.source);
   if (sp.method) q = q.eq("method", sp.method);
   if (sp.client) q = q.eq("client_id", sp.client);
-  const { data } = await q;
-  const rows = (data ?? []) as Payment[];
+
+  const [clients, { data: products }, { data }, recent, fy] = await Promise.all([
+    getClientOptions(),
+    supabase.from("products").select("id, name").order("name"),
+    q,
+    financeSummary(supabase, lastMonth, today),
+    financeSummary(supabase, fyStart, today),
+  ]);
+  const rows = (data ?? []) as (Payment & { invoices: { number: string } | null })[];
 
   const cur = settings.currency;
-  const thisM = sum((recent ?? []).filter((p) => p.received_on >= thisMonth), (p) => p.amount);
-  const lastM = sum((recent ?? []).filter((p) => p.received_on < thisMonth), (p) => p.amount);
+  const thisM = recent.monthly.find((m) => m.month === thisMonth.slice(0, 7))?.revenue ?? 0;
+  const lastM = recent.monthly.find((m) => m.month === lastMonth.slice(0, 7))?.revenue ?? 0;
   const clientMap = byId(clients);
   const productMap = byId(products ?? []);
-  const invoiceMap = byId(invoices ?? []);
   const manage = can(member.role, "finance.manage");
 
   return (
@@ -87,7 +87,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="This month" value={money(thisM, cur)} change={pctChange(thisM, lastM)} />
         <StatCard label="Last month" value={money(lastM, cur)} />
-        <StatCard label="Financial year to date" value={money(sum(fyRows ?? [], (p) => p.amount), cur)} hint={`since ${formatDate(fyStart)}`} />
+        <StatCard label="Financial year to date" value={money(fy.revenue, cur)} hint={`since ${formatDate(fyStart)}`} />
         <StatCard label="In selected range" value={money(sum(rows, (p) => p.amount), cur)} hint={`${rows.length} payments`} />
       </div>
 
@@ -147,7 +147,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                   <td>
                     {p.invoice_id ? (
                       <Link href={`/invoices/${p.invoice_id}`} className="text-zinc-800 hover:text-indigo-600">
-                        {invoiceMap.get(p.invoice_id)?.number} · {p.client_id ? clientMap.get(p.client_id)?.name : ""}
+                        {p.invoices?.number ?? "Invoice"}{p.client_id ? ` · ${clientMap.get(p.client_id)?.name ?? ""}` : ""}
                       </Link>
                     ) : p.product_id ? (
                       <span className="text-zinc-800">{productMap.get(p.product_id)?.name ?? "Product"}</span>
@@ -166,7 +166,9 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={5}>{rows.length} payments</td>
+                <td colSpan={5}>
+                  {rows.length} payments{rows.length === LIMIT && ` (latest ${LIMIT} shown — narrow the dates for more)`}
+                </td>
                 <td className="num">{money(sum(rows, (p) => p.amount), cur, { decimals: true })}</td>
                 <td />
               </tr>

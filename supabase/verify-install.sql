@@ -21,6 +21,11 @@ checks as (
   union all
   select 'Function: next_invoice_number', exists (select 1 from pg_proc where proname = 'next_invoice_number')
   union all
+  select 'Migration 002: ' || f, exists (select 1 from pg_proc where proname = f)
+  from unnest(array['finance_summary','billed_by_service','invoice_stats','client_stats','project_stats','time_summary','sidebar_counts','save_invoice','pay_payroll']) f
+  union all
+  select 'Migration 002: leads.closed_at column', exists (select 1 from information_schema.columns where table_schema='public' and table_name='leads' and column_name='closed_at')
+  union all
   select 'Company settings row exists', case when to_regclass('public.company_settings') is null then false
          else (xpath('/row/c/text()', query_to_xml('select count(*) as c from public.company_settings where id = 1', false, true, '')))[1]::text::int > 0 end
   union all

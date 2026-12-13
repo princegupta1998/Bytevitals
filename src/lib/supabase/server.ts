@@ -33,25 +33,22 @@ export function createAdminClient() {
   return createSupabaseClient(env.supabaseUrl(), key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-/** Signed-in user, or redirect to /login. */
-export async function requireUser() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-  return { supabase, user };
-}
+export type SessionUser = { id: string; email: string | null };
 
 /**
  * Signed-in, active team member — cached once per request so layouts,
  * pages and actions can all call it cheaply.
+ *
+ * getClaims() verifies the JWT locally when the project uses asymmetric
+ * signing keys (no round trip to Supabase Auth); otherwise it falls back
+ * to a server check. Either way the identity is verified, never trusted
+ * blindly from the cookie.
  */
 export const getSession = cache(async () => {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data } = await supabase.auth.getClaims();
+  const claims = data?.claims;
+  const user: SessionUser | null = claims?.sub ? { id: claims.sub, email: (claims.email as string | undefined) ?? null } : null;
   if (!user) return { supabase, user: null, member: null as Member | null };
   const { data: member } = await supabase.from("members").select("*").eq("id", user.id).maybeSingle<Member>();
   return { supabase, user, member: member && member.status === "active" ? member : null };

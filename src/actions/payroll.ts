@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 import { logActivity } from "@/lib/activity";
-import { money, monthLabel, todayISO } from "@/lib/utils";
+import { money, monthLabel } from "@/lib/utils";
 import { num, run, str, uuid } from "./helpers";
 
 const period = z.string().regex(/^\d{4}-\d{2}-01$/, "Invalid month");
@@ -44,35 +44,16 @@ export async function updatePayroll(id: string, fd: FormData) {
   });
 }
 
-/** Marks a payslip paid and books it as an approved Salaries expense. */
+/** Marks a payslip paid and books it as an approved Salaries expense — atomically (pay_payroll). */
 export async function markPayrollPaid(id: string) {
-  return run("payroll.manage", async ({ supabase, member }) => {
+  return run("payroll.manage", async ({ supabase }) => {
     uuid.parse(id);
-    const { data: row, error } = await supabase.from("payroll").select("*, members(full_name)").eq("id", id).single();
+    const { data: row } = await supabase.from("payroll").select("status, net, members(full_name)").eq("id", id).single();
+    if (row?.status === "paid") return "Already paid";
+    const { error } = await supabase.rpc("pay_payroll", { p_id: id });
     if (error) throw error;
-    if (row.status === "paid") return "Already paid";
-    const name = (row.members as { full_name: string } | null)?.full_name ?? "team member";
-    const today = todayISO();
-    const { data: exp, error: eErr } = await supabase
-      .from("expenses")
-      .insert({
-        category: "Salaries & Payroll",
-        description: `Salary — ${name} (${monthLabel(String(row.period).slice(0, 7), true)})`,
-        amount: row.net,
-        spent_on: today,
-        payment_method: "Bank transfer",
-        is_recurring: true,
-        status: "approved",
-        submitted_by: member.id,
-        approved_by: member.id,
-        approved_at: new Date().toISOString(),
-      })
-      .select("id")
-      .single();
-    if (eErr) throw eErr;
-    const { error: uErr } = await supabase.from("payroll").update({ status: "paid", paid_on: today, expense_id: exp.id }).eq("id", id);
-    if (uErr) throw uErr;
-    await logActivity(supabase, { entity_type: "payroll", entity_id: id, action: "paid", summary: `Paid salary to ${name} (${money(row.net)})` });
+    const name = (row?.members as unknown as { full_name: string } | null)?.full_name ?? "team member";
+    await logActivity(supabase, { entity_type: "payroll", entity_id: id, action: "paid", summary: `Paid salary to ${name} (${money(row?.net)})` });
     return "Marked paid & booked as expense";
   });
 }

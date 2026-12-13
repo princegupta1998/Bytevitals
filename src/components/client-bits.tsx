@@ -140,7 +140,6 @@ export function ConfirmAction({
               toast.success(res.message ?? "Done");
               setOpen(false);
               if (redirectTo) router.push(redirectTo);
-              else router.refresh();
             })
           }
         >
@@ -171,7 +170,6 @@ export function ActionButton({
   className?: string;
 }) {
   const [pending, startTransition] = React.useTransition();
-  const router = useRouter();
   return (
     <Button
       variant={variant}
@@ -185,7 +183,6 @@ export function ActionButton({
           const res = await action();
           if (!res.ok) return void toast.error(res.error);
           toast.success(res.message ?? "Done");
-          router.refresh();
         })
       }
     >
@@ -222,7 +219,6 @@ export function InlineSelect({
 }) {
   const [current, setCurrent] = React.useState(value);
   const [pending, startTransition] = React.useTransition();
-  const router = useRouter();
 
   React.useEffect(() => setCurrent(value), [value]);
   const tone = options.find((o) => o.value === current)?.tone ?? "zinc";
@@ -248,7 +244,6 @@ export function InlineSelect({
             toast.error(res.error);
           } else {
             toast.success(res.message ?? `Updated to ${options.find((o) => o.value === next)?.label ?? next}`);
-            router.refresh();
           }
         });
       }}

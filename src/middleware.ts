@@ -23,10 +23,10 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  // Refreshes the auth token. Do not remove.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Verifies the session (locally with asymmetric JWT keys — no network hop)
+  // and refreshes the token when it's about to expire. Do not remove.
+  const { data } = await supabase.auth.getClaims();
+  const user = data?.claims?.sub ? data.claims : null;
 
   const path = request.nextUrl.pathname;
   const isPublic = PUBLIC_PATHS.some((p) => path.startsWith(p));

@@ -7,12 +7,13 @@ import { FilterForm } from "@/components/filter-form";
 import { ExpenseFields } from "@/components/forms/expense-form";
 import { FormDialog } from "@/components/form-dialog";
 import { Badge, Button, Card, CardHeader, EmptyState, Input, LinkTabs, PageHeader, PersonChip, Progress, Select, StatCard } from "@/components/ui";
-import { COUNTED_EXPENSE_STATUSES, EXPENSE_CATEGORIES, EXPENSE_STATUS_LABEL, EXPENSE_STATUS_TONE } from "@/lib/constants";
+import { EXPENSE_CATEGORIES, EXPENSE_STATUS_LABEL, EXPENSE_STATUS_TONE } from "@/lib/constants";
 import { getMemberOptions, getProjectOptions, getSettings } from "@/lib/data";
+import { financeSummary } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Expense } from "@/lib/types";
-import { addMonths, byId, formatDate, groupSum, money, monthStart, pctChange, sum, todayISO } from "@/lib/utils";
+import { addDays, addMonths, byId, formatDate, money, monthStart, pctChange, sum, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Expenses" };
 
@@ -35,22 +36,22 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
   else q = q.gte("spent_on", from).lte("spent_on", to);
   if (sp.category) q = q.eq("category", sp.category);
 
-  const [{ data }, recentRes, pendingRes] = await Promise.all([
-    q.limit(500),
-    finance ? supabase.from("expenses").select("amount, spent_on, category, is_recurring").in("status", COUNTED_EXPENSE_STATUSES).gte("spent_on", lastMonth) : Promise.resolve({ data: [] }),
-    finance ? supabase.from("expenses").select("amount").eq("status", "pending") : Promise.resolve({ data: [] }),
+  const LIMIT = 500;
+  const [{ data }, thisRes, lastRes, pendingRes] = await Promise.all([
+    q.limit(LIMIT),
+    finance ? financeSummary(supabase, thisMonth, today) : Promise.resolve(null),
+    finance ? financeSummary(supabase, lastMonth, addDays(thisMonth, -1)) : Promise.resolve(null),
+    finance ? supabase.from("expenses").select("amount").eq("status", "pending").limit(1000) : Promise.resolve({ data: [] }),
   ]);
   const rows = (data ?? []) as Expense[];
-  const recent = (recentRes.data ?? []) as Pick<Expense, "amount" | "spent_on" | "category" | "is_recurring">[];
   const pending = pendingRes.data ?? [];
   const memberMap = byId(members);
   const projectMap = byId(projects);
 
-  const thisM = recent.filter((e) => e.spent_on >= thisMonth);
-  const spendThis = sum(thisM, (e) => e.amount);
-  const spendLast = sum(recent.filter((e) => e.spent_on < thisMonth), (e) => e.amount);
+  const spendThis = thisRes?.expenses ?? 0;
+  const spendLast = lastRes?.expenses ?? 0;
   const budget = settings.monthly_expense_budget;
-  const byCat = [...groupSum(thisM, (e) => e.category, (e) => e.amount).entries()].sort((a, b) => b[1] - a[1]);
+  const byCat = [...(thisRes?.byCategory ?? new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]);
 
   const tabs = finance
     ? [
@@ -102,7 +103,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
               }
             />
             <StatCard label="Awaiting approval" value={money(sum(pending, (p) => p.amount), cur)} hint={`${pending.length} claims`} href="/expenses?tab=pending" />
-            <StatCard label="Recurring this month" value={money(sum(thisM.filter((e) => e.is_recurring), (e) => e.amount), cur)} hint="rent, salaries, tools…" />
+            <StatCard label="Recurring this month" value={money(thisRes?.recurring ?? 0, cur)} hint="rent, salaries, tools…" />
           </div>
           <Card>
             <CardHeader title="This month by category" />
@@ -218,7 +219,9 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={6}>{rows.length} expenses</td>
+                <td colSpan={6}>
+                  {rows.length} expenses{rows.length === LIMIT && ` (latest ${LIMIT} shown — narrow the dates for more)`}
+                </td>
                 <td className="num">{money(sum(rows.filter((r) => r.status !== "rejected"), (r) => r.amount), cur, { decimals: true })}</td>
                 <td />
               </tr>

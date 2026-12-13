@@ -107,6 +107,7 @@ export interface Lead {
   lost_reason: string | null;
   client_id: string | null;
   notes: string | null;
+  closed_at: string | null;
   created_at: string;
   updated_at: string;
 }

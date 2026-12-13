@@ -38,6 +38,13 @@ export function list(fd: FormData, key: string): string[] {
   return Array.from(new Set(v.split(/[,\n]/).map((s) => s.trim()).filter(Boolean)));
 }
 
+/** One value per line (commas allowed inside a value) — for things like "what's included". */
+export function lines(fd: FormData, key: string): string[] {
+  const v = str(fd, key);
+  if (!v) return [];
+  return Array.from(new Set(v.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
+}
+
 /** YYYY-MM-DD or null. */
 export function date(fd: FormData, key: string): string | null {
   const v = str(fd, key);

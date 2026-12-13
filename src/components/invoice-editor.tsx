@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { Button, Card, Field, Input, Select, Textarea } from "@/components/ui";
 import type { ActionResult } from "@/lib/types";
-import { addDays, money, round2 } from "@/lib/utils";
+import { invoiceTotals } from "@/lib/invoice-math";
+import { addDays, money } from "@/lib/utils";
 
 type ServiceOpt = { id: string; name: string; category: string; price: number; unit: string | null };
 type Line = { key: number; service_id: string; description: string; quantity: string; unit_price: string };
@@ -61,10 +62,11 @@ export function InvoiceEditor({
   );
 
   const n = (v: string) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  const subtotal = round2(lines.reduce((a, l) => a + n(l.quantity) * n(l.unit_price), 0));
-  const taxable = Math.max(0, subtotal - n(discount));
-  const tax = round2((taxable * n(taxRate)) / 100);
-  const total = round2(taxable + tax);
+  const { subtotal, taxAmount: tax, total } = invoiceTotals(
+    lines.map((l) => ({ quantity: n(l.quantity), unit_price: n(l.unit_price) })),
+    n(discount),
+    n(taxRate),
+  );
   const clientProjects = projects.filter((p) => !clientId || p.client_id === clientId);
 
   const update = (key: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -98,7 +100,6 @@ export function InvoiceEditor({
       if (!res.ok) return void toast.error(res.error);
       toast.success(res.message ?? "Saved");
       router.push(`/invoices/${res.data}`);
-      router.refresh();
     });
   }
 

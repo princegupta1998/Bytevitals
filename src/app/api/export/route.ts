@@ -1,9 +1,8 @@
 import ExcelJS from "exceljs";
 import { NextResponse, type NextRequest } from "next/server";
-import { monthlySeries, monthsInRange } from "@/lib/analytics";
+import { seriesFromSummary } from "@/lib/analytics";
 import { logActivity } from "@/lib/activity";
 import {
-  COUNTED_EXPENSE_STATUSES,
   INVOICE_STATUS_LABEL,
   PAYMENT_METHOD_LABEL,
   PAYMENT_SOURCE_LABEL,
@@ -13,6 +12,7 @@ import {
 } from "@/lib/constants";
 import { BRAND } from "@/lib/brand";
 import { can } from "@/lib/permissions";
+import { financeSummary } from "@/lib/rpc";
 import { getSession } from "@/lib/supabase/server";
 import { addMonths, monthStart, todayISO } from "@/lib/utils";
 
@@ -105,15 +105,7 @@ export async function GET(request: NextRequest) {
     wb.created = new Date();
 
     if (want("pnl")) {
-      const [payments, expenses] = await Promise.all([
-        fetchAll<{ amount: number; received_on: string; source: string; client_id: string | null; invoice_id: string | null; product_id: string | null }>((a, b) =>
-          supabase.from("payments").select("amount, received_on, source, client_id, invoice_id, product_id").gte("received_on", from).lte("received_on", to).range(a, b),
-        ),
-        fetchAll<{ amount: number; spent_on: string; category: string; project_id: string | null; is_recurring: boolean }>((a, b) =>
-          supabase.from("expenses").select("amount, spent_on, category, project_id, is_recurring").in("status", COUNTED_EXPENSE_STATUSES).gte("spent_on", from).lte("spent_on", to).range(a, b),
-        ),
-      ]);
-      const series = monthlySeries(monthsInRange(from, to), payments.map((p) => ({ ...p, amount: Number(p.amount) })), expenses.map((e) => ({ ...e, amount: Number(e.amount) })));
+      const series = seriesFromSummary(await financeSummary(supabase, from, to));
       const ws = addSheet(
         wb,
         "Profit & loss",

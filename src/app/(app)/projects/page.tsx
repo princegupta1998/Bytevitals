@@ -9,10 +9,11 @@ import { FormDialog } from "@/components/form-dialog";
 import { Avatar, Badge, Button, EmptyState, Input, PageHeader, PersonChip, Progress, Select, StatCard } from "@/components/ui";
 import { PRIORITY_LABEL, PRIORITY_TONE, PROJECT_STATUSES } from "@/lib/constants";
 import { getClientOptions, getMemberOptions, getServiceOptions, getSettings } from "@/lib/data";
+import { projectStats } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Project } from "@/lib/types";
-import { addDays, byId, cn, escapeFilter, formatDate, formatMinutes, groupSum, money, todayISO } from "@/lib/utils";
+import { addDays, byId, cn, likePattern, formatDate, formatMinutes, money, todayISO } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Projects" };
 
@@ -35,25 +36,25 @@ export default async function ProjectsPage({
   else if (status !== "all") q = q.eq("status", status);
   if (sp.manager) q = q.eq("manager_id", sp.manager);
   if (sp.client) q = q.eq("client_id", sp.client);
-  if (sp.q) q = q.ilike("name", `%${escapeFilter(sp.q)}%`);
+  if (sp.q) q = q.ilike("name", likePattern(sp.q));
 
-  const [{ data: rows }, { data: team }, { data: time }, { data: all }] = await Promise.all([
+  const [{ data: rows }, { data: team }, pstats, { data: all }] = await Promise.all([
     q,
     supabase.from("project_members").select("project_id, member_id"),
-    supabase.from("time_entries").select("project_id, minutes"),
-    supabase.from("projects").select("status, due_date"),
+    projectStats(supabase),
+    supabase.from("projects").select("status, due_date").in("status", OPEN_STATUSES),
   ]);
   let projects = (rows ?? []) as Project[];
   const teamByProject = new Map<string, string[]>();
   for (const t of team ?? []) teamByProject.set(t.project_id, [...(teamByProject.get(t.project_id) ?? []), t.member_id]);
   if (sp.mine) projects = projects.filter((p) => p.manager_id === member.id || teamByProject.get(p.id)?.includes(member.id));
 
-  const minutes = groupSum(time ?? [], (t) => t.project_id ?? "", (t) => t.minutes);
+  const minutes = new Map([...pstats.entries()].map(([id, s]) => [id, s.minutes]));
   const memberMap = byId(members);
   const clientMap = byId(clients);
   const today = todayISO();
   const week = addDays(today, 7);
-  const openAll = (all ?? []).filter((p) => OPEN_STATUSES.includes(p.status));
+  const openAll = all ?? [];
 
   return (
     <>

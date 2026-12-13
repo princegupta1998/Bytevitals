@@ -181,9 +181,17 @@ export function initials(name: string | null | undefined): string {
     .join("");
 }
 
-/** Escapes characters that have meaning inside a PostgREST `ilike` / `or` filter. */
-export function escapeFilter(value: string): string {
-  return value.replace(/[%_,()\\]/g, (c) => `\\${c}`);
+/** `%text%` for .ilike(): escapes the LIKE wildcards % and _ so they match literally. */
+export function likePattern(value: string): string {
+  return `%${value.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/**
+ * Same pattern, double-quoted for use inside a PostgREST .or("col.ilike.<value>") string,
+ * so commas, brackets and dots in what people type can't break the filter.
+ */
+export function orLike(value: string): string {
+  return `"${likePattern(value).replace(/["\\]/g, (c) => `\\${c}`)}"`;
 }
 
 /** Builds a lookup map from rows with an id. */

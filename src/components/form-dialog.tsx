@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { X, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui";
@@ -85,7 +84,6 @@ export function FormDialog({
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
-  const router = useRouter();
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -97,7 +95,6 @@ export function FormDialog({
           toast.success(result.message ?? "Saved");
           setOpen(false);
           onSuccess?.(result);
-          router.refresh();
         } else {
           toast.error(result.error);
         }

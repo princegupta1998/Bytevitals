@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AlertTriangle, Banknote, Briefcase, CalendarClock, FolderKanban, Receipt, Target, TrendingUp, Wallet } from "lucide-react";
 import { BarList } from "@/components/bar-list";
-import { DonutChart, MoneyFlowChart } from "@/components/charts";
+import { DonutChart, MoneyFlowChart } from "@/components/charts-lazy";
 import { Avatar, Badge, Card, CardHeader, PageHeader, Progress, StatCard } from "@/components/ui";
-import { billedByService, fyStart, loadCashflow, monthlySeries } from "@/lib/analytics";
+import { fyStart, seriesFromSummary } from "@/lib/analytics";
+import { billedByService, financeSummary, invoiceStats, type FinanceSummary } from "@/lib/rpc";
 import {
   CYCLE_MONTHS,
   INVOICE_STATUS_LABEL,
@@ -18,7 +19,7 @@ import { getClientOptions, getMemberOptions, getSettings } from "@/lib/data";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { ActivityEntry, InvoiceSummary, Lead, Product, Project, Subscription, Task } from "@/lib/types";
-import { addDays, byId, cn, formatDate, formatMinutes, groupSum, lastMonths, money, monthStart, pctChange, relativeDays, sum, todayISO, TZ } from "@/lib/utils";
+import { addDays, byId, cn, formatDate, formatMinutes, lastMonths, money, monthStart, pctChange, relativeDays, sum, todayISO, TZ } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
@@ -55,18 +56,21 @@ export default async function DashboardPage() {
   // ---------- Company data ----------
   const months = lastMonths(12);
   const yearFrom = `${months[0]}-01`;
-  const [cash, projectsRes, leadsRes, productsRes, invoicesRes, subsRes, activityRes, billed, pendingExp] = await Promise.all([
-    finance ? loadCashflow(supabase, yearFrom, today) : Promise.resolve({ payments: [], expenses: [] }),
+  const emptySummary: FinanceSummary = { revenue: 0, expenses: 0, recurring: 0, monthly: months.map((m) => ({ month: m, revenue: 0, expenses: 0 })), bySource: new Map(), byClient: new Map(), byProduct: new Map(), byCategory: new Map() };
+  const [summary, monthSummary, projectsRes, leadsRes, productsRes, invoicesRes, subsRes, activityRes, billed, pendingExp, stats] = await Promise.all([
+    finance ? financeSummary(supabase, yearFrom, today) : Promise.resolve(emptySummary),
+    finance ? financeSummary(supabase, ms, today) : Promise.resolve(emptySummary),
     company ? supabase.from("projects").select("*").in("status", ["planning", "active", "on_hold", "review"]) : Promise.resolve({ data: [] }),
     company ? supabase.from("leads").select("*") : Promise.resolve({ data: [] }),
     company ? supabase.from("products").select("*").in("status", ["live", "beta"]) : Promise.resolve({ data: [] }),
-    invoicesView ? supabase.from("invoice_summary").select("*").in("payment_status", ["sent", "partial", "overdue"]).order("due_date") : Promise.resolve({ data: [] }),
+    invoicesView ? supabase.from("invoice_summary").select("*").in("payment_status", ["sent", "partial", "overdue"]).order("due_date").limit(6) : Promise.resolve({ data: [] }),
     can(member.role, "subscriptions.view")
       ? supabase.from("subscriptions").select("*").eq("status", "active").order("next_renewal", { nullsFirst: false })
       : Promise.resolve({ data: [] }),
     supabase.from("activity_log").select("*").order("created_at", { ascending: false }).limit(8),
     finance ? billedByService(supabase, fyStart(today, settings.fy_start_month), today) : Promise.resolve([]),
-    can(member.role, "expenses.approve") ? supabase.from("expenses").select("amount").eq("status", "pending") : Promise.resolve({ data: [] }),
+    can(member.role, "expenses.approve") ? supabase.from("expenses").select("id", { count: "exact", head: true }).eq("status", "pending") : Promise.resolve({ count: 0 }),
+    invoicesView ? invoiceStats(supabase) : Promise.resolve(null),
   ]);
   const projects = (projectsRes.data ?? []) as Project[];
   const leads = (leadsRes.data ?? []) as Lead[];
@@ -75,14 +79,16 @@ export default async function DashboardPage() {
   const subs = (subsRes.data ?? []) as Subscription[];
   const activity = (activityRes.data ?? []) as ActivityEntry[];
 
-  const series = monthlySeries(months, cash.payments, cash.expenses);
+  const series = seriesFromSummary(summary);
   const thisM = series[series.length - 1];
   const lastM = series[series.length - 2];
   const margin = thisM.revenue ? (thisM.profit / thisM.revenue) * 100 : null;
   const ytdRevenue = sum(series, (s) => s.revenue);
   const ytdProfit = sum(series, (s) => s.profit);
-  const outstanding = sum(unpaid, (i) => i.balance);
-  const overdue = unpaid.filter((i) => i.payment_status === "overdue");
+  const outstanding = stats?.outstanding ?? 0;
+  const overdueCount = stats?.overdue_count ?? 0;
+  const overdueAmount = stats?.overdue ?? 0;
+  const pendingCount = pendingExp.count ?? 0;
   const openLeads = leads.filter((l) => !["won", "lost"].includes(l.stage));
   const weighted = openLeads.reduce((a, l) => a + (l.estimated_value * l.probability) / 100, 0);
   const retainerMrr = projects.filter((p) => p.billing_type === "retainer" && p.status === "active").reduce((a, p) => a + p.budget, 0);
@@ -90,12 +96,12 @@ export default async function DashboardPage() {
   const target = settings.monthly_revenue_target;
   const burn = subs.reduce((a, s) => a + s.cost / (CYCLE_MONTHS[s.billing_cycle] ?? 1), 0);
 
-  const expByCat = [...groupSum(cash.expenses.filter((e) => e.spent_on >= ms), (e) => e.category, (e) => e.amount).entries()].map(([name, value]) => ({ name, value }));
-  const topClients = [...groupSum(cash.payments.filter((p) => p.client_id), (p) => p.client_id!, (p) => p.amount).entries()]
+  const expByCat = [...monthSummary.byCategory.entries()].map(([name, value]) => ({ name, value }));
+  const topClients = [...summary.byClient.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
     .map(([id, value]) => ({ label: clientMap.get(id)?.name ?? "Unknown", value, href: `/clients/${id}` }));
-  const revBySource = groupSum(cash.payments.filter((p) => p.received_on >= ms), (p) => p.source, (p) => p.amount);
+  const revBySource = monthSummary.bySource;
 
   const dueSoon = projects.filter((p) => p.due_date && p.due_date <= addDays(today, 14)).sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1)).slice(0, 6);
   const renewals = subs.filter((s) => s.next_renewal && s.next_renewal <= addDays(today, 14)).slice(0, 5);
@@ -116,16 +122,16 @@ export default async function DashboardPage() {
       />
 
       {/* ---------- Alerts ---------- */}
-      {(overdue.length > 0 || (pendingExp.data?.length ?? 0) > 0 || followUps > 0 || renewals.length > 0) && (
+      {(overdueCount > 0 || pendingCount > 0 || followUps > 0 || renewals.length > 0) && (
         <div className="mb-6 flex flex-wrap gap-2">
-          {overdue.length > 0 && (
+          {overdueCount > 0 && (
             <Alert href="/invoices?status=overdue" tone="red">
-              {overdue.length} overdue invoice{overdue.length > 1 ? "s" : ""} · {money(sum(overdue, (i) => i.balance), cur)}
+              {overdueCount} overdue invoice{overdueCount > 1 ? "s" : ""} · {money(overdueAmount, cur)}
             </Alert>
           )}
-          {(pendingExp.data?.length ?? 0) > 0 && (
+          {pendingCount > 0 && (
             <Alert href="/expenses?tab=pending" tone="amber">
-              {pendingExp.data!.length} expense claim{pendingExp.data!.length > 1 ? "s" : ""} to approve
+              {pendingCount} expense claim{pendingCount > 1 ? "s" : ""} to approve
             </Alert>
           )}
           {followUps > 0 && (
@@ -154,7 +160,7 @@ export default async function DashboardPage() {
               icon={Banknote}
               href="/reports"
             />
-            <StatCard label="Outstanding" value={money(outstanding, cur)} hint={`${unpaid.length} unpaid · ${overdue.length} overdue`} icon={Wallet} href="/invoices?status=unpaid" />
+            <StatCard label="Outstanding" value={money(outstanding, cur)} hint={`${stats?.outstanding_count ?? 0} unpaid · ${overdueCount} overdue`} icon={Wallet} href="/invoices?status=unpaid" />
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -208,7 +214,7 @@ export default async function DashboardPage() {
                 <p className="px-5 py-8 text-center text-sm text-zinc-500">Everything is paid. 🎉</p>
               ) : (
                 <ul className="divide-y divide-zinc-100">
-                  {unpaid.slice(0, 6).map((i) => (
+                  {unpaid.map((i) => (
                     <li key={i.id} className="flex items-center gap-3 px-5 py-2.5 text-sm">
                       <div className="min-w-0 flex-1">
                         <Link href={`/invoices/${i.id}`} className="font-medium text-zinc-900 hover:text-indigo-600">
@@ -323,7 +329,7 @@ export default async function DashboardPage() {
                       <p className="text-zinc-700">
                         <span className="font-medium text-zinc-900">{name?.split(" ")[0] ?? "Someone"}</span> {a.summary}
                       </p>
-                      <p className="text-xs text-zinc-400">{relativeDays(a.created_at.slice(0, 10)) === "today" ? new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: TZ }).format(new Date(a.created_at)) : formatDate(a.created_at)}</p>
+                      <p className="text-xs text-zinc-400">{new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(a.created_at)) === today ? new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: TZ }).format(new Date(a.created_at)) : formatDate(a.created_at)}</p>
                     </div>
                   </li>
                 );

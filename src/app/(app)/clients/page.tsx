@@ -9,10 +9,11 @@ import { FormDialog } from "@/components/form-dialog";
 import { Button, EmptyState, Input, PageHeader, PersonChip, Select, StatCard } from "@/components/ui";
 import { CLIENT_STATUSES } from "@/lib/constants";
 import { getMemberOptions, getSettings } from "@/lib/data";
+import { clientStats, invoiceStats } from "@/lib/rpc";
 import { can } from "@/lib/permissions";
 import { requireMember } from "@/lib/supabase/server";
 import type { Client } from "@/lib/types";
-import { byId, escapeFilter, groupSum, hostname, money } from "@/lib/utils";
+import { byId, orLike, groupSum, hostname, money } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Clients" };
 
@@ -26,22 +27,22 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   let q = supabase.from("clients").select("*").order("name");
   if (sp.status) q = q.eq("status", sp.status);
   if (sp.q) {
-    const t = escapeFilter(sp.q);
-    q = q.or(`name.ilike.%${t}%,contact_name.ilike.%${t}%,email.ilike.%${t}%,city.ilike.%${t}%`);
+    const t = orLike(sp.q);
+    q = q.or(`name.ilike.${t},contact_name.ilike.${t},email.ilike.${t},city.ilike.${t}`);
   }
-  const [{ data: clientRows }, { data: projects }, invoicesRes] = await Promise.all([
+  const [{ data: clientRows }, { data: projects }, cstats, istats, { data: allStatuses }] = await Promise.all([
     q,
-    supabase.from("projects").select("client_id, status"),
-    finance ? supabase.from("invoice_summary").select("client_id, total, amount_paid, balance, payment_status").neq("status", "void") : Promise.resolve({ data: [] }),
+    supabase.from("projects").select("client_id").in("status", ["active", "planning", "review", "on_hold"]).not("client_id", "is", null),
+    finance ? clientStats(supabase) : Promise.resolve(new Map()),
+    finance ? invoiceStats(supabase) : Promise.resolve(null),
+    supabase.from("clients").select("status"),
   ]);
   const clients = (clientRows ?? []) as Client[];
   const memberMap = byId(members);
-  const activeProjects = groupSum(projects ?? [], (p) => p.client_id ?? "", (p) => (["active", "planning", "review", "on_hold"].includes(p.status) ? 1 : 0));
-  const invoices = (invoicesRes.data ?? []) as { client_id: string; amount_paid: number; balance: number; payment_status: string }[];
-  const paid = groupSum(invoices, (i) => i.client_id, (i) => i.amount_paid);
-  const due = groupSum(invoices.filter((i) => i.payment_status !== "draft"), (i) => i.client_id, (i) => i.balance);
-
-  const statusCount = (s: string) => clients.filter((c) => c.status === s).length;
+  const activeProjects = groupSum(projects ?? [], (p) => p.client_id as string, () => 1);
+  const paid = (id: string) => cstats.get(id)?.paid ?? 0;
+  const due = (id: string) => cstats.get(id)?.outstanding ?? 0;
+  const statusCount = (s: string) => (allStatuses ?? []).filter((c) => c.status === s).length;
 
   return (
     <>
@@ -71,7 +72,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
           <StatCard label="Active clients" value={statusCount("active")} />
           <StatCard label="Onboarding" value={statusCount("onboarding")} />
           <StatCard label="Paused / churned" value={statusCount("paused") + statusCount("churned")} />
-          {finance && <StatCard label="Total outstanding" value={money([...due.values()].reduce((a, b) => a + b, 0), currency)} href="/invoices?status=unpaid" />}
+          {finance && <StatCard label="Total outstanding" value={money(istats?.outstanding ?? 0, currency)} href="/invoices?status=unpaid" />}
         </div>
       )}
 
@@ -128,8 +129,8 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
                     <PersonChip name={c.account_manager_id ? memberMap.get(c.account_manager_id)?.full_name : null} />
                   </td>
                   <td className="num">{activeProjects.get(c.id) ?? 0}</td>
-                  {finance && <td className="num">{money(paid.get(c.id) ?? 0, currency)}</td>}
-                  {finance && <td className={`num ${(due.get(c.id) ?? 0) > 0 ? "font-medium text-amber-700" : ""}`}>{money(due.get(c.id) ?? 0, currency)}</td>}
+                  {finance && <td className="num">{money(paid(c.id), currency)}</td>}
+                  {finance && <td className={`num ${due(c.id) > 0 ? "font-medium text-amber-700" : ""}`}>{money(due(c.id), currency)}</td>}
                 </tr>
               ))}
             </tbody>
