@@ -1,119 +1,132 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import { FilterForm } from "@/components/filter-form";
-import { Badge, buttonClass, EmptyState, PageHeader, Select, type Tone } from "@/components/ui";
-import type { SearchParams } from "@/lib/queries";
-import { requireUser } from "@/lib/supabase/server";
+import { Avatar, Badge, Card, EmptyState, Input, PageHeader, Select } from "@/components/ui";
+import { getMemberOptions } from "@/lib/data";
+import { can } from "@/lib/permissions";
+import { requireMember } from "@/lib/supabase/server";
 import type { ActivityEntry } from "@/lib/types";
-import { formatDateTime } from "@/lib/utils";
+import { byId, formatDate, TZ } from "@/lib/utils";
 
-export const metadata: Metadata = { title: "Activity" };
+export const metadata: Metadata = { title: "Activity log" };
 
-const PAGE_SIZE = 100;
-const ENTITIES = ["task", "website", "credential", "share", "time_entry"];
-const ACTION_TONE: Record<string, Tone> = {
+const ENTITIES = ["client", "lead", "project", "task", "time_entry", "service", "product", "invoice", "payment", "expense", "subscription", "payroll", "member", "credential", "share", "settings", "export"];
+const HREF: Record<string, string> = { client: "/clients/", project: "/projects/", invoice: "/invoices/", member: "/team/" };
+const TONE: Record<string, "red" | "green" | "amber" | "blue" | "zinc" | "violet"> = {
   created: "green",
-  updated: "blue",
-  status_changed: "violet",
   deleted: "red",
   revealed: "amber",
-  shared: "amber",
-  revoked: "zinc",
-  rotated: "blue",
+  shared: "violet",
+  revoked: "amber",
+  paid: "green",
+  approved: "green",
+  rejected: "red",
+  won: "green",
+  deactivated: "red",
 };
 
-function entityHref(a: ActivityEntry) {
-  if (!a.entity_id || a.action === "deleted") return null;
-  if (a.entity_type === "task") return `/tasks/${a.entity_id}`;
-  if (a.entity_type === "website") return `/websites/${a.entity_id}`;
-  if (a.entity_type === "time_entry" && typeof a.meta?.task_id === "string") return `/tasks/${a.meta.task_id}`;
-  return null;
-}
-
-export default async function ActivityPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ entity?: string; actor?: string; from?: string; to?: string; page?: string }> }) {
+  const { supabase, member } = await requireMember();
   const sp = await searchParams;
-  const entity = typeof sp.entity === "string" && ENTITIES.includes(sp.entity) ? sp.entity : "";
-  const page = Math.max(1, parseInt(typeof sp.page === "string" ? sp.page : "1", 10) || 1);
-  const { supabase } = await requireUser();
+  const all = can(member.role, "activity.viewAll");
+  const members = await getMemberOptions();
+  const page = Math.max(1, Number(sp.page) || 1);
+  const size = 100;
 
-  let query = supabase
-    .from("activity_log")
-    .select("*", { count: "exact" })
-    .order("created_at", { ascending: false })
-    .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
-  if (entity) query = query.eq("entity_type", entity);
-  const { data, count } = await query;
+  let q = supabase.from("activity_log").select("*", { count: "exact" }).order("created_at", { ascending: false }).range((page - 1) * size, page * size - 1);
+  if (sp.entity) q = q.eq("entity_type", sp.entity);
+  if (sp.actor) q = q.eq("actor_id", sp.actor);
+  if (sp.from) q = q.gte("created_at", `${sp.from}T00:00:00+05:30`);
+  if (sp.to) q = q.lte("created_at", `${sp.to}T23:59:59+05:30`);
+  const { data, count } = await q;
   const rows = (data ?? []) as ActivityEntry[];
-  const pages = Math.max(1, Math.ceil((count ?? 0) / PAGE_SIZE));
-  const qs = (p: number) => `?${new URLSearchParams({ ...(entity ? { entity } : {}), page: String(p) })}`;
+  const memberMap = byId(members);
+  const day = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(iso));
+  const time = (iso: string) => new Intl.DateTimeFormat("en-IN", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  const groups = new Map<string, ActivityEntry[]>();
+  for (const r of rows) groups.set(day(r.created_at), [...(groups.get(day(r.created_at)) ?? []), r]);
+  const qs = (p: number) => {
+    const u = new URLSearchParams(Object.entries(sp).filter(([k, v]) => k !== "page" && v) as [string, string][]);
+    u.set("page", String(p));
+    return `/activity?${u}`;
+  };
 
   return (
     <>
-      <PageHeader title="Activity log" description="Append-only audit trail of everything you do in WorkLog — including each time a password was viewed." />
-
-      <FilterForm className="mb-4 flex">
-        <Select name="entity" defaultValue={entity} className="sm:w-56" aria-label="Type">
-          <option value="">All activity</option>
-          <option value="task">Tasks</option>
-          <option value="website">Websites</option>
-          <option value="credential">Credentials</option>
-          <option value="share">Shares</option>
-          <option value="time_entry">Time entries</option>
+      <PageHeader
+        title="Activity log"
+        description={all ? "An append-only audit trail of everything that happens in the company panel." : "Your own actions. Founders and admins see the whole company's log."}
+      />
+      <FilterForm className="mb-5 flex flex-wrap items-center gap-2">
+        <Select name="entity" defaultValue={sp.entity ?? ""} className="w-44">
+          <option value="">Everything</option>
+          {ENTITIES.map((e) => (
+            <option key={e} value={e}>
+              {e.replace("_", " ")}
+            </option>
+          ))}
         </Select>
+        {all && (
+          <Select name="actor" defaultValue={sp.actor ?? ""} className="w-44">
+            <option value="">Anyone</option>
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.full_name}
+              </option>
+            ))}
+          </Select>
+        )}
+        <Input type="date" name="from" defaultValue={sp.from} className="w-40" aria-label="From" />
+        <span className="text-zinc-400">→</span>
+        <Input type="date" name="to" defaultValue={sp.to} className="w-40" aria-label="To" />
       </FilterForm>
 
       {rows.length === 0 ? (
         <EmptyState title="No activity" />
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>When</th>
-                <th>Type</th>
-                <th>Action</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((a) => {
-                const href = entityHref(a);
-                return (
-                  <tr key={a.id}>
-                    <td className="whitespace-nowrap text-xs text-zinc-500">{formatDateTime(a.created_at)}</td>
-                    <td className="text-xs capitalize text-zinc-600">{a.entity_type.replace("_", " ")}</td>
-                    <td>
-                      <Badge tone={ACTION_TONE[a.action] ?? "zinc"}>{a.action.replace("_", " ")}</Badge>
-                    </td>
-                    <td className="text-zinc-800">
-                      {href ? (
-                        <Link href={href} className="hover:text-indigo-600">
-                          {a.summary}
-                        </Link>
-                      ) : (
-                        a.summary
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {pages > 1 && (
-        <div className="mt-3 flex items-center justify-end gap-1 text-sm text-zinc-500">
-          <Link href={qs(page - 1)} className={buttonClass("outline", "sm", page <= 1 ? "pointer-events-none opacity-40" : "")}>
-            <ChevronLeft className="h-3.5 w-3.5" /> Prev
-          </Link>
-          <span className="px-2 tabular-nums">
-            {page} / {pages}
-          </span>
-          <Link href={qs(page + 1)} className={buttonClass("outline", "sm", page >= pages ? "pointer-events-none opacity-40" : "")}>
-            Next <ChevronRight className="h-3.5 w-3.5" />
-          </Link>
+        <div className="space-y-6">
+          {[...groups.entries()].map(([d, items]) => (
+            <section key={d}>
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">{formatDate(d)}</h2>
+              <Card>
+                <ul className="divide-y divide-zinc-100">
+                  {items.map((r) => {
+                    const actor = r.actor_id ? memberMap.get(r.actor_id)?.full_name : null;
+                    const href = r.entity_id && HREF[r.entity_type] ? `${HREF[r.entity_type]}${r.entity_id}` : null;
+                    return (
+                      <li key={r.id} className="flex items-start gap-3 px-4 py-2.5 text-sm">
+                        <Avatar name={actor ?? "System"} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-zinc-800">
+                            <span className="font-medium">{actor ?? "Former member"}</span>{" "}
+                            {href ? (
+                              <Link href={href} className="hover:text-indigo-600 hover:underline">
+                                {r.summary}
+                              </Link>
+                            ) : (
+                              r.summary
+                            )}
+                          </p>
+                          <p className="mt-0.5 flex items-center gap-2 text-xs text-zinc-500">
+                            {time(r.created_at)} <Badge tone={TONE[r.action] ?? "zinc"}>{r.entity_type.replace("_", " ")} · {r.action.replace("_", " ")}</Badge>
+                          </p>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </Card>
+            </section>
+          ))}
+          <div className="flex items-center justify-between text-sm text-zinc-500">
+            <span>
+              Showing {(page - 1) * size + 1}–{(page - 1) * size + rows.length} of {count ?? rows.length}
+            </span>
+            <div className="flex gap-3">
+              {page > 1 && <Link href={qs(page - 1)} className="font-medium text-indigo-600 hover:underline">← Newer</Link>}
+              {(count ?? 0) > page * size && <Link href={qs(page + 1)} className="font-medium text-indigo-600 hover:underline">Older →</Link>}
+            </div>
+          </div>
         </div>
       )}
     </>

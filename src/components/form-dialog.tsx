@@ -22,7 +22,7 @@ export function Modal({
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
-  wide?: boolean;
+  wide?: boolean | "xl";
   trigger?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -34,7 +34,7 @@ export function Modal({
         <Dialog.Content
           className={cn(
             "fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl bg-white shadow-2xl focus:outline-none",
-            wide ? "max-w-2xl" : "max-w-lg",
+            wide === "xl" ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-lg",
           )}
         >
           <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-zinc-100 bg-white px-5 py-4">
@@ -79,7 +79,7 @@ export function FormDialog({
   description?: string;
   action: (formData: FormData) => Promise<ActionResult<unknown>>;
   submitLabel?: string;
-  wide?: boolean;
+  wide?: boolean | "xl";
   children: React.ReactNode;
   onSuccess?: (result: ActionResult<unknown>) => void;
 }) {

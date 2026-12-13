@@ -1,13 +1,13 @@
 {
-  "name": "worklog",
+  "name": "bytevitals",
   "version": "0.1.0",
   "private": true,
-  "description": "Private work-record & credential vault: tasks per website, time tracking, encrypted logins, share log, Excel export.",
+  "description": "ByteVitals \u2014 the operations panel for a digital studio: CRM, projects, pricing, invoices, expenses, payroll, products, team, vault and analytics.",
   "author": "Prince Gupta <contact@devoprince.com> (https://devoprince.com)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/princegupta1998/worklog.git"
+    "url": "https://github.com/princegupta1998/bytevitals.git"
   },
   "engines": {
     "node": ">=20"
@@ -32,6 +32,7 @@
     "next": "15.5.29",
     "react": "19.1.0",
     "react-dom": "19.1.0",
+    "recharts": "^3.11.3",
     "server-only": "^0.0.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.3",

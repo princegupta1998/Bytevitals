@@ -1,186 +1,94 @@
 <div align="center">
 
-# 🗂️ WorkLog
+# 🫀 ByteVitals
 
-**A private work-record and credential vault for developers who juggle many client websites.**
+**ByteVitals' operations panel — sales, delivery, finance, team and products on a single source of truth.**
 
-Log every task per website, track time, store logins encrypted, keep an audit trail of who you shared them with, and export everything to Excel.
+ByteVitals is a digital studio that sells website development, Shopify & e-commerce stores, AI tools, SEO, logo & branding, UI/UX, maintenance, video editing and product photoshoots (studio or AI) — and also builds its own products. This panel is how the founders and team run all of it.
 
 [![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
-[![Supabase](https://img.shields.io/badge/Supabase-Postgres_+_Auth-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com)
-[![CI](https://github.com/princegupta1998/worklog/actions/workflows/ci.yml/badge.svg)](https://github.com/princegupta1998/worklog/actions/workflows/ci.yml)
+[![Supabase](https://img.shields.io/badge/Supabase-Postgres_+_Auth_+_RLS-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-[Features](#-features) · [Tech stack](#-tech-stack) · [Architecture](#-architecture) · [Security](#-security) · [Getting started](#-getting-started) · [Deploy](#-deploy-to-vercel)
-
-<!-- Replace with a real screenshot: docs/screenshots/dashboard.png -->
-<img src="docs/screenshots/dashboard.png" alt="WorkLog dashboard" width="900" />
 
 </div>
 
 ---
 
-## 💡 Why I built this
+## ✨ Modules
 
-I work on 100+ client websites. Months later, when someone asks *"what did you do on that site?"* or *"who has the admin login?"*, the answer is spread across chat threads, notes and memory.
+| Area | What you get |
+|---|---|
+| **Dashboard** | Revenue, expenses, net profit & margin this month (vs last), outstanding receivables, revenue target progress, MRR (retainers + products), 12-month revenue/expense/profit chart, billed-by-service and spend-by-category donuts, top clients, money to collect, deadlines, alerts (overdue invoices, claims to approve, follow-ups, renewals), your own tasks and hours |
+| **Leads & pipeline** | Kanban board (New → Contacted → Qualified → Proposal → Negotiation), deal value & win probability, weighted forecast, win rate, follow-up reminders, **one-click “Won → create client + project”** |
+| **Clients** | Contacts, GSTIN, billing address, account manager, status; per-client projects, invoices, lifetime paid & outstanding, vault logins |
+| **Projects** | Fixed / retainer / hourly, budget, deadlines, priority, progress, PM & team assignment, tasks, time log, invoices, **estimated profit (billed − expenses − labour cost)** |
+| **Tasks** | My tasks / created by me / all / unassigned, inline status, priority, due dates, estimates |
+| **Timesheets** | Log hours (`1h 30m`, `90`, `1:30`), billable flag, 14-day chart, team utilisation vs capacity |
+| **Services & pricing** | Your rate card by category, billing type (one-time, monthly, hourly, per unit), what's included, delivery days, **margin** from internal cost — feeds straight into invoices |
+| **Products & tools** | AI tools, SaaS, Shopify apps, plugins, templates the company builds: stage, pricing model, users, MRR/ARR, 12-month revenue |
+| **Invoices** | Line-item editor pulling from services, discount, GST (CGST+SGST for same-state clients, IGST otherwise), auto-numbering, draft/sent/void, partial payments, overdue tracking, duplicate, **print / save as PDF** |
+| **Payments** | All money in — invoice payments, product payouts, other income; FY-to-date |
+| **Expenses** | Team members submit claims → finance approves/rejects/reimburses; categories, receipts, recurring flag, project linking, monthly budget tracking |
+| **Subscriptions** | Figma, Adobe, Elementor, hosting, AI tools…: monthly burn, renewals, seats, “log renewal as expense” |
+| **Payroll** | Generate monthly payslips from salaries, bonuses & deductions, mark paid → booked as an expense automatically |
+| **Team** | Founders, co-founders, admins, managers, accountants, team members; departments, employment type, skills, private compensation, create logins, reset passwords, deactivate |
+| **Credential vault** | Client & company logins encrypted with AES-256-GCM, reveal-on-demand (logged), share log with revoke + “password not rotated” warning |
+| **Reports & export** | P&L for any period vs previous period, income statement, billed by service, revenue by client, receivables aging, project profitability; Excel export of every dataset or one full workbook |
+| **Activity log** | Append-only audit trail of everything — who did what, when |
+| **Settings** | Company profile, GSTIN/PAN, currency, tax rate, invoice prefix & numbering, payment terms, financial-year start, bank details, revenue target, expense budget |
 
-WorkLog is the one place for it:
+## 🔐 Roles & permissions
 
-- a **searchable record** of every task, per website, with dates and time spent
-- a **vault** for site credentials, encrypted so the database never sees a plain password
-- a **share log** showing exactly who got access, when, how and why
-- **one-click Excel export** for appraisals, invoices or interviews
+Enforced twice: by **Postgres Row Level Security** (the real gate) and in the UI (hides what you can't use).
 
-## ✨ Features
+| | Founder / Co-founder / Admin | Manager | Accountant | Team member |
+|---|:-:|:-:|:-:|:-:|
+| Company dashboard & finances | ✅ | ops only | ✅ | personal |
+| Leads, clients, projects, services, products | ✅ edit | ✅ edit | view | view |
+| Tasks & own timesheet | ✅ | ✅ | ✅ | ✅ |
+| Everyone's time | ✅ | ✅ | ✅ | — |
+| Invoices | ✅ | view | ✅ | — |
+| Payments, payroll, salaries, reports | ✅ | — | ✅ | — |
+| Expenses | approve | own claims | approve | own claims |
+| Team & settings | ✅ | — | — | — |
+| Vault | ✅ edit | ✅ edit | use | use |
 
-### 📋 Tasks & time tracking
-- Tasks with website, status, priority, category, source (Job/Freelance), tags, start time, due date and estimate
-- Inline status changes; `completed_at` is set automatically by a Postgres trigger
-- Time entries in natural formats: `2h`, `1h 30m`, `1:30`, `90`, with progress against the estimate
-- Search plus filters for status, website, priority, category, source, tag and date range, with sorting and pagination
-- **Filters live in the URL**, so views are bookmarkable and the Excel export matches what you see
-- Per-task history timeline, duplicate task, overdue highlighting
-
-### 🌐 Websites
-- URL, client, platform, hosting, status and notes
-- Each site has its own page with its tasks, total time logged and saved credentials
-
-### 🔐 Credential vault
-- WP Admin, hosting, cPanel, FTP/SSH, database, DNS, API keys and more
-- **AES-256-GCM encryption** on the server; decrypted only when you click reveal or copy
-- Revealed passwords hide again after 30 seconds, and **every reveal is written to the audit log**
-
-### 🤝 Share log
-- Record who received a credential, their contact, the channel (Slack, WhatsApp, Email…), the date and the purpose
-- Mark access as revoked; WorkLog **warns you when a revoked share's password hasn't been changed since**
-
-### 📊 Dashboard, audit trail & export
-- Dashboard with open, in-progress and done counts, hours logged, a 14-day chart, tasks due soon and recent activity
-- Append-only activity log covering creates, edits, status changes, password views, shares and exports
-- Excel export (ExcelJS) of tasks, time log, websites, credentials, share log, activity, or the **full work record** as one workbook. Headers are styled, frozen and filterable, and totals are formulas
-- Passwords are excluded from exports unless you explicitly opt in and confirm, and that export is logged
+Only founders/co-founders can add, edit or remove other founders/co-founders. Nobody can change their own role.
 
 ## 🧰 Tech stack
 
-| Layer | Choice | Why |
-|---|---|---|
-| Framework | **Next.js 15** (App Router) | Server Components for reads, Server Actions for writes, no separate API layer |
-| Language | **TypeScript** (strict) | Shared types from DB rows to UI |
-| Styling | **Tailwind CSS v4** + Radix primitives | Accessible dialogs, small bundle |
-| Database & Auth | **Supabase** (Postgres, Auth, RLS) | Row Level Security enforces data ownership at the database level |
-| Validation | **Zod** | Every Server Action validates its input |
-| Excel | **ExcelJS** | Real `.xlsx` with formats, filters and formulas |
-| Hosting | **Vercel** | Zero-config Next.js deploys |
+Next.js 15 (App Router, Server Components + Server Actions) · TypeScript strict · Tailwind CSS v4 · Radix Dialog · Recharts · Supabase (Postgres, Auth, RLS) · Zod · ExcelJS · Vercel.
 
-## 🏗️ Architecture
-
-```mermaid
-flowchart LR
-    B[Browser] -->|RSC request / Server Action| N[Next.js on Vercel]
-    N -->|middleware: refresh session| A[(Supabase Auth)]
-    N -->|queries as the signed-in user| P[(Postgres + RLS)]
-    N -->|AES-256-GCM encrypt / decrypt| K{{CREDENTIALS_ENCRYPTION_KEY<br/>Vercel env only}}
-    N -->|/api/export| X[[.xlsx via ExcelJS]]
-```
-
-- **The browser never talks to the database.** Reads happen in Server Components and writes in zod-validated Server Actions.
-- **One filter parser** (`parseTaskFilters`) feeds both the tasks table and the Excel export, so they can't drift apart.
-- **Time-zone aware.** Vercel runs in UTC. Date pickers send ISO strings from the browser, and the UI and Excel render in `APP_TIMEZONE`.
-
-<details>
-<summary><b>Project structure</b></summary>
-
-```
-supabase/schema.sql          Tables, enums, triggers, RLS policies
-src/middleware.ts            Session refresh + route protection
-src/lib/
-  crypto.ts                  AES-256-GCM encrypt/decrypt (server-only)
-  queries.ts                 Shared task filters (list page + export)
-  supabase/server.ts         Supabase server client + requireUser()
-  activity.ts                Audit-log writer
-src/actions/                 Server Actions: tasks, websites, credentials, auth
-src/app/(app)/               Dashboard, tasks, websites, vault, shares, activity, export
-src/app/api/export/route.ts  Excel generation
-src/components/              UI primitives, dialogs/forms, credential card, sidebar
-```
-</details>
-
-## 🔒 Security
-
-| Concern | How it's handled |
-|---|---|
-| Who can sign in | Supabase email/password; public sign-ups disabled |
-| Data isolation | RLS on every table (`user_id = auth.uid()`), plus ownership checks on foreign keys |
-| Stored passwords | AES-256-GCM with a random IV per secret; the key exists only in server env vars |
-| Database leak | A DB dump contains only ciphertext and is useless without the key |
-| Tampering | GCM auth tags make modified ciphertext fail to decrypt |
-| Accountability | Append-only audit log: RLS allows select and insert, never update or delete |
-| Browser | Security headers: no framing, nosniff, HSTS, noindex |
+Money is reported on a **cash basis**: revenue = payments received; expenses = approved expenses (payroll included once paid). "Billed" numbers use invoice line items.
 
 ## 🚀 Getting started
 
-**Prerequisites:** Node.js 20+, a free [Supabase](https://supabase.com) project
-
 ```bash
-git clone https://github.com/princegupta1998/worklog.git
-cd worklog
 npm install
 cp .env.example .env.local
 ```
 
-**1. Set up the database.** In Supabase, open **SQL Editor**, paste [`supabase/schema.sql`](supabase/schema.sql) and click **Run**.
+1. **Database** — Supabase → SQL Editor → paste [`supabase/schema.sql`](supabase/schema.sql) → Run.
+2. **(Optional) demo data** — run [`supabase/seed.sql`](supabase/seed.sql) to fill a year of sample clients, projects, invoices, payments, expenses, products and subscriptions so the dashboard comes alive. Only on a test project.
+3. **First login** — Authentication → Users → *Add user* → *Create new user* (tick *Auto Confirm User*). Then Authentication → **Sign In / Providers** → turn **off** *Allow new users to sign up*.
+4. **Env vars** — fill `.env.local` (see `.env.example`). Keys come from **Project Settings → API Keys**: publishable key (`sb_publishable_…`) → `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, secret key (`sb_secret_…`) → `SUPABASE_SECRET_KEY` (needed to create team logins; the Vercel–Supabase integration sets both keys for you). Run [`supabase/verify-install.sql`](supabase/verify-install.sql) any time to check the database is set up correctly.
+5. `npm run dev` → sign in → you'll be asked to **set up ByteVitals** (name pre-filled). The first person becomes **Founder**.
+6. Settings → add ByteVitals' GSTIN, address, bank details and targets. Invoices are numbered `BV-1001`, `BV-1002`… (change the prefix in Settings). Team → add co-founders and staff. Team → each person → set salary.
 
-**2. Create your user.** Go to **Authentication → Users → Add user**, tick *Auto Confirm*. Then go to **Authentication → Providers → Email** and turn **off** *Allow new users to sign up*.
+### Moving from WorkLog
 
-**3. Fill in `.env.local`:**
+Reusing the Supabase project that ran WorkLog? Run [`supabase/reset-from-worklog.sql`](supabase/reset-from-worklog.sql) **instead of** `schema.sql`. It deletes the old WorkLog tables and data (login users are kept) and installs ByteVitals in one go. On a brand-new project, use `schema.sql`.
 
-| Variable | Where to get it |
-|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase → Project Settings → API |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase → Project Settings → API (anon/publishable key) |
-| `CREDENTIALS_ENCRYPTION_KEY` | `openssl rand -base64 32` |
-| `APP_TIMEZONE` / `NEXT_PUBLIC_APP_TIMEZONE` | e.g. `Asia/Kolkata` |
+## ▲ Deploy
 
-> ⚠️ **Back up `CREDENTIALS_ENCRYPTION_KEY`** in a password manager. If you lose it, the saved passwords can't be decrypted. Never change it after you've stored credentials.
+Import the repo in Vercel (e.g. as `bytevitals`), add the env vars, deploy, then in Supabase go to Authentication → **URL Configuration** and set the Site URL to your domain.
 
-**4. Run it:**
+## 🗺️ Ideas for next
 
-```bash
-npm run dev     # http://localhost:3000
-```
-
-### Scripts
-
-| Command | What it does |
-|---|---|
-| `npm run dev` | Start the dev server |
-| `npm run build` | Production build |
-| `npm run start` | Serve the production build |
-| `npm run lint` | ESLint |
-| `npm run typecheck` | `tsc --noEmit` |
-
-## ▲ Deploy to Vercel
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fprincegupta1998%2Fworklog&env=NEXT_PUBLIC_SUPABASE_URL,NEXT_PUBLIC_SUPABASE_ANON_KEY,CREDENTIALS_ENCRYPTION_KEY,APP_TIMEZONE,NEXT_PUBLIC_APP_TIMEZONE)
-
-1. Import the repo in Vercel. The framework is detected automatically.
-2. Add the five environment variables above.
-3. Deploy. Then, in Supabase, open **Authentication → URL Configuration** and set the Site URL to your Vercel domain.
-
-## 🗺️ Roadmap
-
-- [ ] Running timer (start/stop) on tasks
-- [ ] Attachments (screenshots, invoices) via Supabase Storage
-- [ ] Weekly summary email
-- [ ] CSV import from existing spreadsheets
-- [ ] Dark mode
+Client portal (clients view their invoices & project status) · Razorpay/Stripe payment links on invoices · proposals & quotations that convert to invoices · leave & attendance · email reminders for overdue invoices · file attachments via Supabase Storage · dark mode.
 
 ## 📄 License
 
 [MIT](LICENSE) © [Prince Gupta](https://devoprince.com)
-
-<div align="center">
-<sub>Built by <a href="https://github.com/princegupta1998">@princegupta1998</a> · <a href="https://linkedin.com/in/prince-gupta-devoprince">LinkedIn</a></sub>
-</div>

@@ -1,5 +1,7 @@
 import * as React from "react";
-import { cn } from "@/lib/utils";
+import Link from "next/link";
+import { ArrowDownRight, ArrowUpRight } from "lucide-react";
+import { cn, initials } from "@/lib/utils";
 
 /* ------------------------------ Button ------------------------------ */
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "outline";
@@ -78,21 +80,23 @@ Select.displayName = "Select";
 
 /* ------------------------------ Card ------------------------------ */
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("rounded-lg border border-zinc-200 bg-white shadow-xs", className)} {...props} />;
+  return <div className={cn("rounded-xl border border-zinc-200 bg-white shadow-xs", className)} {...props} />;
 }
 
 export function CardHeader({
   title,
   description,
   action,
+  className,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
   action?: React.ReactNode;
+  className?: string;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-zinc-100 px-5 py-4">
-      <div>
+    <div className={cn("flex items-start justify-between gap-4 border-b border-zinc-100 px-5 py-4", className)}>
+      <div className="min-w-0">
         <h2 className="text-sm font-semibold text-zinc-900">{title}</h2>
         {description && <p className="mt-0.5 text-xs text-zinc-500">{description}</p>}
       </div>
@@ -116,7 +120,7 @@ export function Badge({ tone = "zinc", className, children }: { tone?: Tone; cla
   return (
     <span
       className={cn(
-        "inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
+        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
         tones[tone],
         className,
       )}
@@ -131,28 +135,167 @@ export function PageHeader({
   title,
   description,
   actions,
+  back,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
+  back?: { href: string; label: string };
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0">
-        <h1 className="truncate text-xl font-semibold tracking-tight text-zinc-900">{title}</h1>
-        {description && <p className="mt-1 text-sm text-zinc-500">{description}</p>}
+    <div className="mb-6">
+      {back && (
+        <Link href={back.href} className="mb-2 inline-block text-xs font-medium text-zinc-500 hover:text-indigo-600">
+          ← {back.label}
+        </Link>
+      )}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="truncate text-xl font-semibold tracking-tight text-zinc-900">{title}</h1>
+          {description && <div className="mt-1 text-sm text-zinc-500">{description}</div>}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
 
 export function EmptyState({ title, description, action }: { title: string; description?: string; action?: React.ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white px-6 py-14 text-center">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-14 text-center">
       <p className="text-sm font-medium text-zinc-900">{title}</p>
       {description && <p className="mt-1 max-w-sm text-sm text-zinc-500">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
+  );
+}
+
+/* ------------------------------ Stat tile ------------------------------ */
+export function StatCard({
+  label,
+  value,
+  change,
+  changeLabel = "vs last month",
+  invertChange,
+  hint,
+  icon: Icon,
+  href,
+}: {
+  label: string;
+  value: React.ReactNode;
+  /** Percentage change; null hides the delta. */
+  change?: number | null;
+  changeLabel?: string;
+  /** For costs: going up is bad. */
+  invertChange?: boolean;
+  hint?: React.ReactNode;
+  icon?: React.ComponentType<{ className?: string }>;
+  href?: string;
+}) {
+  const good = change == null ? null : invertChange ? change <= 0 : change >= 0;
+  const body = (
+    <Card className={cn("h-full p-4", href && "transition hover:border-indigo-200 hover:shadow-sm")}>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-medium text-zinc-500">{label}</p>
+        {Icon && (
+          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-100 text-zinc-500">
+            <Icon className="h-3.5 w-3.5" />
+          </span>
+        )}
+      </div>
+      <p className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-900 tabular-nums">{value}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+        {change != null && Number.isFinite(change) && (
+          <span className={cn("inline-flex items-center gap-0.5 font-medium", good ? "text-emerald-700" : "text-red-700")}>
+            {change >= 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
+            {Math.abs(change).toFixed(0)}%
+            <span className="font-normal text-zinc-500">{changeLabel}</span>
+          </span>
+        )}
+        {hint && <span className="text-zinc-500">{hint}</span>}
+      </div>
+    </Card>
+  );
+  return href ? (
+    <Link href={href} className="block">
+      {body}
+    </Link>
+  ) : (
+    body
+  );
+}
+
+/* ------------------------------ Avatar ------------------------------ */
+const avatarColors = ["bg-indigo-100 text-indigo-700", "bg-emerald-100 text-emerald-700", "bg-amber-100 text-amber-800", "bg-rose-100 text-rose-700", "bg-sky-100 text-sky-700", "bg-violet-100 text-violet-700"];
+export function Avatar({ name, size = "sm", className }: { name: string | null | undefined; size?: "xs" | "sm" | "md"; className?: string }) {
+  const idx = (name ?? "").split("").reduce((a, c) => a + c.charCodeAt(0), 0) % avatarColors.length;
+  return (
+    <span
+      title={name ?? undefined}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-full font-semibold",
+        size === "xs" ? "h-5 w-5 text-[9px]" : size === "sm" ? "h-7 w-7 text-[10px]" : "h-10 w-10 text-sm",
+        avatarColors[idx],
+        className,
+      )}
+    >
+      {initials(name)}
+    </span>
+  );
+}
+
+export function PersonChip({ name }: { name: string | null | undefined }) {
+  if (!name) return <span className="text-zinc-400">—</span>;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <Avatar name={name} size="xs" />
+      <span className="text-zinc-700">{name}</span>
+    </span>
+  );
+}
+
+/* ------------------------------ Progress ------------------------------ */
+export function Progress({ value, className, tone = "indigo" }: { value: number; className?: string; tone?: "indigo" | "green" | "amber" | "red" }) {
+  const v = Math.max(0, Math.min(100, value));
+  const color = { indigo: "bg-indigo-600", green: "bg-emerald-600", amber: "bg-amber-500", red: "bg-red-600" }[tone];
+  return (
+    <div className={cn("h-1.5 w-full overflow-hidden rounded-full bg-zinc-100", className)} role="progressbar" aria-valuenow={v} aria-valuemin={0} aria-valuemax={100}>
+      <div className={cn("h-full rounded-full", color)} style={{ width: `${v}%` }} />
+    </div>
+  );
+}
+
+/* ------------------------------ Link tabs ------------------------------ */
+export function LinkTabs({ tabs, active }: { tabs: { href: string; label: string; key: string; count?: number }[]; active: string }) {
+  return (
+    <div className="mb-4 flex gap-1 overflow-x-auto border-b border-zinc-200">
+      {tabs.map((t) => (
+        <Link
+          key={t.key}
+          href={t.href}
+          className={cn(
+            "-mb-px flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
+            t.key === active ? "border-indigo-600 text-indigo-700" : "border-transparent text-zinc-500 hover:text-zinc-800",
+          )}
+        >
+          {t.label}
+          {t.count !== undefined && <span className="rounded-full bg-zinc-100 px-1.5 text-xs text-zinc-600">{t.count}</span>}
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------ Definition list ------------------------------ */
+export function DL({ items }: { items: { label: string; value: React.ReactNode }[] }) {
+  return (
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
+      {items.map((i) => (
+        <div key={i.label} className="min-w-0">
+          <dt className="text-xs text-zinc-500">{i.label}</dt>
+          <dd className="mt-0.5 break-words text-zinc-900">{i.value ?? <span className="text-zinc-400">—</span>}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

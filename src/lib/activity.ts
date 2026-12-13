@@ -1,7 +1,10 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-type Entity = "task" | "website" | "credential" | "share" | "time_entry";
+export type Entity =
+  | "client" | "lead" | "project" | "task" | "time_entry" | "service" | "product"
+  | "invoice" | "payment" | "expense" | "subscription" | "payroll" | "member"
+  | "credential" | "share" | "settings" | "export";
 
 /** Append to the audit trail. Never throws — logging must not break the real action. */
 export async function logActivity(

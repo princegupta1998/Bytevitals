@@ -1,21 +1,16 @@
 -- =====================================================================
--- WorkLog — database schema
--- Run this once in Supabase → SQL Editor → New query → Run.
--- Safe to re-run: uses IF NOT EXISTS / OR REPLACE where possible.
+-- ByteVitals — complete database schema
+-- One company, many team members, role-based access enforced by RLS.
+--
+-- Run once in Supabase → SQL Editor → New query → Run.
+-- Safe to re-run: uses IF NOT EXISTS / OR REPLACE / DROP ... IF EXISTS.
 -- =====================================================================
 
 create extension if not exists pgcrypto;
 
--- ---------- Enums ----------------------------------------------------
-do $$ begin
-  create type task_status as enum ('todo', 'in_progress', 'review', 'blocked', 'done');
-exception when duplicate_object then null; end $$;
-
-do $$ begin
-  create type task_priority as enum ('low', 'medium', 'high', 'urgent');
-exception when duplicate_object then null; end $$;
-
--- ---------- Helpers --------------------------------------------------
+-- =====================================================================
+-- 1. Helpers
+-- =====================================================================
 create or replace function public.set_updated_at()
 returns trigger language plpgsql as $$
 begin
@@ -23,46 +18,231 @@ begin
   return new;
 end $$;
 
--- ---------- Websites -------------------------------------------------
-create table if not exists public.websites (
-  id          uuid primary key default gen_random_uuid(),
-  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  name        text not null check (char_length(name) between 1 and 200),
-  url         text,
-  client      text,
-  platform    text,            -- WordPress, Shopify, Next.js ...
-  hosting     text,            -- RunCloud, Hostinger, Vercel ...
-  status      text not null default 'active' check (status in ('active', 'maintenance', 'archived')),
-  notes       text,
-  created_at  timestamptz not null default now(),
-  updated_at  timestamptz not null default now()
+-- =====================================================================
+-- 2. Team members (linked 1:1 to Supabase auth users)
+-- =====================================================================
+create table if not exists public.members (
+  id               uuid primary key references auth.users(id) on delete cascade,
+  full_name        text not null check (char_length(full_name) between 1 and 200),
+  email            text not null,
+  phone            text,
+  role             text not null default 'member'
+                   check (role in ('founder','co_founder','admin','manager','accountant','member')),
+  department       text,          -- Development, Design, SEO, Video, ...
+  designation      text,          -- "Senior Shopify Developer"
+  employment_type  text not null default 'full_time'
+                   check (employment_type in ('full_time','part_time','contract','intern','freelancer')),
+  joined_on        date,
+  status           text not null default 'active' check (status in ('active','inactive')),
+  skills           text[] not null default '{}',
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
 );
-create index if not exists websites_user_idx on public.websites(user_id, name);
+create index if not exists members_status_idx on public.members(status, role);
 
--- ---------- Tasks ----------------------------------------------------
+-- ---------------------------------------------------------------------
+-- Role helpers. SECURITY DEFINER so policies can read `members`
+-- without recursing into members' own RLS.
+-- ---------------------------------------------------------------------
+create or replace function public.current_app_role()
+returns text language sql stable security definer set search_path = public as $$
+  select role from public.members where id = auth.uid() and status = 'active'
+$$;
+
+create or replace function public.is_member()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.members where id = auth.uid() and status = 'active')
+$$;
+
+create or replace function public.has_role(roles text[])
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select role = any(roles) from public.members where id = auth.uid() and status = 'active'), false)
+$$;
+
+-- Role groups used throughout the policies:
+--   OWNERS  = founder, co_founder, admin
+--   MANAGE  = OWNERS + manager            (CRM, projects, catalog)
+--   FINANCE = OWNERS + accountant         (money, payroll, salaries)
+create or replace function public.is_owner()   returns boolean language sql stable as $$ select public.has_role(array['founder','co_founder','admin']) $$;
+create or replace function public.can_manage() returns boolean language sql stable as $$ select public.has_role(array['founder','co_founder','admin','manager']) $$;
+create or replace function public.can_finance() returns boolean language sql stable as $$ select public.has_role(array['founder','co_founder','admin','accountant']) $$;
+
+-- Private compensation (salary / internal cost rate). Finance-only.
+create table if not exists public.member_compensation (
+  member_id       uuid primary key references public.members(id) on delete cascade,
+  monthly_salary  numeric(14,2) not null default 0 check (monthly_salary >= 0),
+  hourly_cost     numeric(12,2) not null default 0 check (hourly_cost >= 0),
+  notes           text,
+  updated_at      timestamptz not null default now()
+);
+
+-- =====================================================================
+-- 3. Company settings (single row)
+-- =====================================================================
+create table if not exists public.company_settings (
+  id                       int primary key default 1 check (id = 1),
+  name                     text not null default 'ByteVitals',
+  legal_name               text,
+  tagline                  text,
+  email                    text,
+  phone                    text,
+  website                  text,
+  address                  text,
+  gstin                    text,
+  pan                      text,
+  currency                 text not null default 'INR',
+  tax_rate                 numeric(5,2) not null default 18 check (tax_rate between 0 and 100),
+  invoice_prefix           text not null default 'BV-',
+  next_invoice_number      int not null default 1001,
+  payment_terms_days       int not null default 15,
+  fy_start_month           int not null default 4 check (fy_start_month between 1 and 12),
+  monthly_revenue_target   numeric(14,2) not null default 0,
+  monthly_expense_budget   numeric(14,2) not null default 0,
+  bank_details             text,
+  invoice_notes            text,
+  updated_at               timestamptz not null default now()
+);
+insert into public.company_settings (id) values (1) on conflict (id) do nothing;
+
+-- Atomically reserve the next invoice number ("BV-1001").
+create or replace function public.next_invoice_number()
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  result text;
+begin
+  if not public.can_finance() then
+    raise exception 'Not allowed';
+  end if;
+  update public.company_settings
+     set next_invoice_number = next_invoice_number + 1
+   where id = 1
+  returning invoice_prefix || (next_invoice_number - 1)::text into result;
+  return result;
+end $$;
+
+-- =====================================================================
+-- 4. Services & pricing catalog
+-- =====================================================================
+create table if not exists public.services (
+  id             uuid primary key default gen_random_uuid(),
+  category       text not null,                       -- Website Development, SEO, ...
+  name           text not null check (char_length(name) between 1 and 200),
+  description    text,
+  billing_type   text not null default 'one_time'
+                 check (billing_type in ('one_time','monthly','hourly','per_unit')),
+  price          numeric(14,2) not null default 0 check (price >= 0),
+  unit           text,                                -- "per image", "per video"
+  cost_estimate  numeric(14,2) not null default 0 check (cost_estimate >= 0),
+  delivery_days  int check (delivery_days is null or delivery_days >= 0),
+  features       text[] not null default '{}',
+  is_active      boolean not null default true,
+  sort_order     int not null default 0,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+create index if not exists services_category_idx on public.services(category, sort_order);
+
+-- =====================================================================
+-- 5. Clients & leads (CRM)
+-- =====================================================================
+create table if not exists public.clients (
+  id                  uuid primary key default gen_random_uuid(),
+  name                text not null check (char_length(name) between 1 and 200),
+  contact_name        text,
+  email               text,
+  phone               text,
+  website             text,
+  industry            text,
+  city                text,
+  country             text default 'India',
+  address             text,
+  gstin               text,
+  source              text,
+  status              text not null default 'active'
+                      check (status in ('onboarding','active','paused','churned')),
+  account_manager_id  uuid references public.members(id) on delete set null,
+  tags                text[] not null default '{}',
+  notes               text,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+create index if not exists clients_name_idx on public.clients(name);
+
+create table if not exists public.leads (
+  id               uuid primary key default gen_random_uuid(),
+  title            text not null check (char_length(title) between 1 and 300),
+  contact_name     text,
+  company          text,
+  email            text,
+  phone            text,
+  source           text,
+  service_id       uuid references public.services(id) on delete set null,
+  estimated_value  numeric(14,2) not null default 0 check (estimated_value >= 0),
+  stage            text not null default 'new'
+                   check (stage in ('new','contacted','qualified','proposal','negotiation','won','lost')),
+  probability      int not null default 10 check (probability between 0 and 100),
+  owner_id         uuid references public.members(id) on delete set null,
+  next_follow_up   date,
+  lost_reason      text,
+  client_id        uuid references public.clients(id) on delete set null,
+  notes            text,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+create index if not exists leads_stage_idx on public.leads(stage, updated_at desc);
+
+-- =====================================================================
+-- 6. Projects, team assignment, tasks, time
+-- =====================================================================
+create table if not exists public.projects (
+  id            uuid primary key default gen_random_uuid(),
+  name          text not null check (char_length(name) between 1 and 300),
+  client_id     uuid references public.clients(id) on delete set null,
+  service_id    uuid references public.services(id) on delete set null,
+  status        text not null default 'planning'
+                check (status in ('planning','active','on_hold','review','completed','cancelled')),
+  billing_type  text not null default 'fixed' check (billing_type in ('fixed','retainer','hourly')),
+  budget        numeric(14,2) not null default 0 check (budget >= 0),   -- contract value (monthly fee for retainers)
+  priority      text not null default 'medium' check (priority in ('low','medium','high','urgent')),
+  start_date    date,
+  due_date      date,
+  completed_at  timestamptz,
+  manager_id    uuid references public.members(id) on delete set null,
+  progress      int not null default 0 check (progress between 0 and 100),
+  description   text,
+  tags          text[] not null default '{}',
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists projects_status_idx on public.projects(status, due_date);
+create index if not exists projects_client_idx on public.projects(client_id);
+
+create table if not exists public.project_members (
+  project_id  uuid not null references public.projects(id) on delete cascade,
+  member_id   uuid not null references public.members(id) on delete cascade,
+  added_at    timestamptz not null default now(),
+  primary key (project_id, member_id)
+);
+
 create table if not exists public.tasks (
   id                 uuid primary key default gen_random_uuid(),
-  user_id            uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  website_id         uuid references public.websites(id) on delete set null,
+  project_id         uuid references public.projects(id) on delete cascade,
   title              text not null check (char_length(title) between 1 and 300),
   description        text,
-  status             task_status not null default 'todo',
-  priority           task_priority not null default 'medium',
-  category           text,            -- Bug fix, New feature, Design, Audit ...
-  source             text,            -- Job / Freelance / Personal or company name
-  tags               text[] not null default '{}',
-  started_at         timestamptz,
+  status             text not null default 'todo'
+                     check (status in ('todo','in_progress','review','blocked','done')),
+  priority           text not null default 'medium' check (priority in ('low','medium','high','urgent')),
+  assignee_id        uuid references public.members(id) on delete set null,
   due_date           date,
+  estimated_minutes  int check (estimated_minutes is null or estimated_minutes >= 0),
   completed_at       timestamptz,
-  estimated_minutes  integer check (estimated_minutes is null or estimated_minutes >= 0),
+  created_by         uuid default auth.uid() references public.members(id) on delete set null,
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
 );
-create index if not exists tasks_user_created_idx on public.tasks(user_id, created_at desc);
-create index if not exists tasks_user_status_idx  on public.tasks(user_id, status);
-create index if not exists tasks_website_idx      on public.tasks(website_id);
+create index if not exists tasks_assignee_idx on public.tasks(assignee_id, status);
+create index if not exists tasks_project_idx on public.tasks(project_id);
 
--- Auto-manage completed_at when status flips to / from 'done'
 create or replace function public.tasks_completed_at()
 returns trigger language plpgsql as $$
 begin
@@ -74,136 +254,440 @@ begin
   return new;
 end $$;
 
--- ---------- Time entries (time spent on a task) ----------------------
+create or replace function public.projects_completed_at()
+returns trigger language plpgsql as $$
+begin
+  if new.status = 'completed' and (tg_op = 'INSERT' or old.status is distinct from 'completed') then
+    new.completed_at = coalesce(new.completed_at, now());
+    new.progress = 100;
+  elsif new.status <> 'completed' then
+    new.completed_at = null;
+  end if;
+  return new;
+end $$;
+
 create table if not exists public.time_entries (
   id          uuid primary key default gen_random_uuid(),
-  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  task_id     uuid not null references public.tasks(id) on delete cascade,
+  member_id   uuid not null default auth.uid() references public.members(id) on delete cascade,
+  project_id  uuid references public.projects(id) on delete set null,
+  task_id     uuid references public.tasks(id) on delete set null,
   work_date   date not null default current_date,
-  minutes     integer not null check (minutes > 0 and minutes <= 1440),
+  minutes     int not null check (minutes > 0 and minutes <= 1440),
+  billable    boolean not null default true,
   note        text,
   created_at  timestamptz not null default now()
 );
-create index if not exists time_entries_task_idx on public.time_entries(task_id);
-create index if not exists time_entries_user_date_idx on public.time_entries(user_id, work_date desc);
+create index if not exists time_member_date_idx on public.time_entries(member_id, work_date desc);
+create index if not exists time_project_idx on public.time_entries(project_id);
 
--- ---------- Credentials (secret is AES-256-GCM encrypted by the app) --
+-- =====================================================================
+-- 7. Products the company builds (AI tools, SaaS, plugins, templates)
+-- =====================================================================
+create table if not exists public.products (
+  id             uuid primary key default gen_random_uuid(),
+  name           text not null check (char_length(name) between 1 and 200),
+  type           text not null default 'AI Tool',
+  status         text not null default 'idea'
+                 check (status in ('idea','building','beta','live','paused','sunset')),
+  tagline        text,
+  description    text,
+  url            text,
+  repo_url       text,
+  tech_stack     text[] not null default '{}',
+  pricing_model  text not null default 'subscription'
+                 check (pricing_model in ('free','freemium','one_time','subscription','usage')),
+  price          numeric(14,2) not null default 0 check (price >= 0),
+  active_users   int not null default 0 check (active_users >= 0),
+  mrr            numeric(14,2) not null default 0 check (mrr >= 0),
+  owner_id       uuid references public.members(id) on delete set null,
+  launched_on    date,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+-- =====================================================================
+-- 8. Money: invoices, payments (income), expenses, subscriptions, payroll
+-- =====================================================================
+create table if not exists public.invoices (
+  id            uuid primary key default gen_random_uuid(),
+  number        text not null unique,
+  client_id     uuid not null references public.clients(id) on delete restrict,
+  project_id    uuid references public.projects(id) on delete set null,
+  issue_date    date not null default current_date,
+  due_date      date not null default (current_date + 15),
+  status        text not null default 'draft' check (status in ('draft','sent','void')),
+  subtotal      numeric(14,2) not null default 0,
+  discount      numeric(14,2) not null default 0 check (discount >= 0),
+  tax_rate      numeric(5,2) not null default 0 check (tax_rate between 0 and 100),
+  tax_amount    numeric(14,2) not null default 0,
+  total         numeric(14,2) not null default 0,
+  currency      text not null default 'INR',
+  notes         text,
+  terms         text,
+  created_by    uuid default auth.uid() references public.members(id) on delete set null,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists invoices_client_idx on public.invoices(client_id);
+create index if not exists invoices_issue_idx on public.invoices(issue_date desc);
+
+create table if not exists public.invoice_items (
+  id           uuid primary key default gen_random_uuid(),
+  invoice_id   uuid not null references public.invoices(id) on delete cascade,
+  service_id   uuid references public.services(id) on delete set null,
+  description  text not null,
+  quantity     numeric(12,2) not null default 1 check (quantity > 0),
+  unit_price   numeric(14,2) not null default 0 check (unit_price >= 0),
+  amount       numeric(14,2) not null default 0,
+  sort_order   int not null default 0
+);
+create index if not exists invoice_items_invoice_idx on public.invoice_items(invoice_id);
+
+-- Revenue actually received (cash basis). Linked to an invoice, a product, or "other".
+create table if not exists public.payments (
+  id           uuid primary key default gen_random_uuid(),
+  source       text not null default 'invoice' check (source in ('invoice','product','other')),
+  invoice_id   uuid references public.invoices(id) on delete cascade,
+  client_id    uuid references public.clients(id) on delete set null,
+  product_id   uuid references public.products(id) on delete set null,
+  amount       numeric(14,2) not null check (amount > 0),
+  received_on  date not null default current_date,
+  method       text not null default 'bank_transfer',
+  reference    text,
+  notes        text,
+  recorded_by  uuid default auth.uid() references public.members(id) on delete set null,
+  created_at   timestamptz not null default now()
+);
+create index if not exists payments_received_idx on public.payments(received_on desc);
+create index if not exists payments_invoice_idx on public.payments(invoice_id);
+
+-- Invoice + amount paid + derived status, respecting the caller's RLS.
+create or replace view public.invoice_summary with (security_invoker = true) as
+select
+  i.*,
+  coalesce(p.paid, 0)::numeric(14,2)                      as amount_paid,
+  greatest(i.total - coalesce(p.paid, 0), 0)::numeric(14,2) as balance,
+  case
+    when i.status = 'void'                         then 'void'
+    when i.status = 'draft'                        then 'draft'
+    when coalesce(p.paid, 0) >= i.total and i.total > 0 then 'paid'
+    when i.due_date < current_date                 then 'overdue'
+    when coalesce(p.paid, 0) > 0                   then 'partial'
+    else 'sent'
+  end as payment_status
+from public.invoices i
+left join (
+  select invoice_id, sum(amount) as paid from public.payments where invoice_id is not null group by invoice_id
+) p on p.invoice_id = i.id;
+
+create table if not exists public.expenses (
+  id              uuid primary key default gen_random_uuid(),
+  category        text not null,
+  description     text not null check (char_length(description) between 1 and 500),
+  vendor          text,
+  amount          numeric(14,2) not null check (amount > 0),
+  spent_on        date not null default current_date,
+  payment_method  text,
+  project_id      uuid references public.projects(id) on delete set null,
+  is_billable     boolean not null default false,
+  is_recurring    boolean not null default false,
+  receipt_url     text,
+  status          text not null default 'pending'
+                  check (status in ('pending','approved','rejected','reimbursed')),
+  submitted_by    uuid default auth.uid() references public.members(id) on delete set null,
+  approved_by     uuid references public.members(id) on delete set null,
+  approved_at     timestamptz,
+  notes           text,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+create index if not exists expenses_spent_idx on public.expenses(spent_on desc);
+create index if not exists expenses_status_idx on public.expenses(status);
+
+-- Software & tools the company PAYS for (Figma, Adobe, hosting, ChatGPT...).
+create table if not exists public.subscriptions (
+  id             uuid primary key default gen_random_uuid(),
+  name           text not null,
+  vendor         text,
+  category       text not null default 'Productivity',
+  cost           numeric(14,2) not null default 0 check (cost >= 0),
+  billing_cycle  text not null default 'monthly' check (billing_cycle in ('monthly','quarterly','yearly')),
+  next_renewal   date,
+  seats          int not null default 1 check (seats >= 0),
+  owner_id       uuid references public.members(id) on delete set null,
+  url            text,
+  status         text not null default 'active' check (status in ('active','paused','cancelled')),
+  notes          text,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+create table if not exists public.payroll (
+  id          uuid primary key default gen_random_uuid(),
+  member_id   uuid not null references public.members(id) on delete cascade,
+  period      date not null check (extract(day from period) = 1),   -- first day of the month
+  base        numeric(14,2) not null default 0 check (base >= 0),
+  bonus       numeric(14,2) not null default 0 check (bonus >= 0),
+  deductions  numeric(14,2) not null default 0 check (deductions >= 0),
+  net         numeric(14,2) generated always as (base + bonus - deductions) stored,
+  status      text not null default 'pending' check (status in ('pending','paid')),
+  paid_on     date,
+  expense_id  uuid references public.expenses(id) on delete set null,
+  notes       text,
+  created_at  timestamptz not null default now(),
+  unique (member_id, period)
+);
+
+-- =====================================================================
+-- 9. Credential vault (secret is AES-256-GCM encrypted by the app)
+-- =====================================================================
 create table if not exists public.credentials (
   id                 uuid primary key default gen_random_uuid(),
-  user_id            uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  website_id         uuid not null references public.websites(id) on delete cascade,
-  label              text not null,       -- "WP Admin", "RunCloud", "cPanel"...
-  kind               text not null default 'admin',
+  client_id          uuid references public.clients(id) on delete cascade,
+  project_id         uuid references public.projects(id) on delete set null,
+  label              text not null,
+  kind               text not null default 'Other',
   login_url          text,
   username           text,
-  secret_ciphertext  text not null,       -- never stored in plain text
+  secret_ciphertext  text not null,
   notes              text,
   last_rotated_at    timestamptz not null default now(),
+  created_by         uuid default auth.uid() references public.members(id) on delete set null,
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
 );
-create index if not exists credentials_website_idx on public.credentials(website_id);
+create index if not exists credentials_client_idx on public.credentials(client_id);
 
--- ---------- Credential shares (who you gave access to) ---------------
 create table if not exists public.credential_shares (
   id             uuid primary key default gen_random_uuid(),
-  user_id        uuid not null default auth.uid() references auth.users(id) on delete cascade,
   credential_id  uuid not null references public.credentials(id) on delete cascade,
-  shared_with    text not null,     -- person's name
-  contact        text,              -- email / phone / Slack handle
-  channel        text,              -- Slack, WhatsApp, Email, In person ...
+  shared_with    text not null,
+  contact        text,
+  channel        text,
   purpose        text,
+  shared_by      uuid default auth.uid() references public.members(id) on delete set null,
   shared_at      timestamptz not null default now(),
   revoked_at     timestamptz,
   created_at     timestamptz not null default now()
 );
 create index if not exists shares_credential_idx on public.credential_shares(credential_id);
-create index if not exists shares_user_idx on public.credential_shares(user_id, shared_at desc);
 
--- ---------- Activity log (audit trail) -------------------------------
+-- =====================================================================
+-- 10. Activity log (append-only audit trail)
+-- =====================================================================
 create table if not exists public.activity_log (
   id           bigint generated always as identity primary key,
-  user_id      uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  entity_type  text not null,   -- task | website | credential | share | time_entry
+  actor_id     uuid default auth.uid() references public.members(id) on delete set null,
+  entity_type  text not null,
   entity_id    uuid,
-  action       text not null,   -- created | updated | deleted | status_changed | revealed | shared | revoked ...
+  action       text not null,
   summary      text not null,
   meta         jsonb not null default '{}'::jsonb,
   created_at   timestamptz not null default now()
 );
-create index if not exists activity_user_idx on public.activity_log(user_id, created_at desc);
+create index if not exists activity_created_idx on public.activity_log(created_at desc);
 
--- ---------- Triggers -------------------------------------------------
-drop trigger if exists websites_updated_at on public.websites;
-create trigger websites_updated_at before update on public.websites
-  for each row execute function public.set_updated_at();
-
-drop trigger if exists tasks_updated_at on public.tasks;
-create trigger tasks_updated_at before update on public.tasks
-  for each row execute function public.set_updated_at();
+-- =====================================================================
+-- 11. Triggers
+-- =====================================================================
+do $$
+declare t text;
+begin
+  foreach t in array array['members','services','clients','leads','projects','tasks','products',
+                           'invoices','expenses','subscriptions','credentials','company_settings','member_compensation']
+  loop
+    execute format('drop trigger if exists %I_updated_at on public.%I', t, t);
+    execute format('create trigger %I_updated_at before update on public.%I for each row execute function public.set_updated_at()', t, t);
+  end loop;
+end $$;
 
 drop trigger if exists tasks_completed on public.tasks;
 create trigger tasks_completed before insert or update of status on public.tasks
   for each row execute function public.tasks_completed_at();
 
-drop trigger if exists credentials_updated_at on public.credentials;
-create trigger credentials_updated_at before update on public.credentials
-  for each row execute function public.set_updated_at();
+drop trigger if exists projects_completed on public.projects;
+create trigger projects_completed before insert or update of status on public.projects
+  for each row execute function public.projects_completed_at();
 
--- ---------- Row Level Security ---------------------------------------
--- Every row belongs to one user. Nobody (not even another logged-in user)
--- can read or write rows they don't own. Foreign keys are also checked
--- for ownership so you can't attach data to someone else's website/task.
+-- =====================================================================
+-- 12. First-run bootstrap: the very first signed-in user becomes Founder.
+-- After that, only owners can add members (from the Team page).
+-- =====================================================================
+create or replace function public.claim_founder(p_full_name text default null)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare
+  u record;
+begin
+  if auth.uid() is null then return false; end if;
+  if exists (select 1 from public.members) then return false; end if;
+  select id, email from auth.users where id = auth.uid() into u;
+  insert into public.members (id, full_name, email, role, status, joined_on)
+  values (u.id, coalesce(nullif(trim(p_full_name), ''), split_part(u.email, '@', 1)), u.email, 'founder', 'active', current_date);
+  return true;
+end $$;
 
-alter table public.websites          enable row level security;
-alter table public.tasks             enable row level security;
-alter table public.time_entries      enable row level security;
-alter table public.credentials       enable row level security;
-alter table public.credential_shares enable row level security;
-alter table public.activity_log      enable row level security;
+create or replace function public.company_has_members()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.members)
+$$;
 
-drop policy if exists "own websites" on public.websites;
-create policy "own websites" on public.websites
-  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+-- =====================================================================
+-- 13. Row Level Security
+-- =====================================================================
+alter table public.members             enable row level security;
+alter table public.member_compensation enable row level security;
+alter table public.company_settings    enable row level security;
+alter table public.services            enable row level security;
+alter table public.clients             enable row level security;
+alter table public.leads               enable row level security;
+alter table public.projects            enable row level security;
+alter table public.project_members     enable row level security;
+alter table public.tasks               enable row level security;
+alter table public.time_entries        enable row level security;
+alter table public.products            enable row level security;
+alter table public.invoices            enable row level security;
+alter table public.invoice_items       enable row level security;
+alter table public.payments            enable row level security;
+alter table public.expenses            enable row level security;
+alter table public.subscriptions       enable row level security;
+alter table public.payroll             enable row level security;
+alter table public.credentials         enable row level security;
+alter table public.credential_shares   enable row level security;
+alter table public.activity_log        enable row level security;
 
-drop policy if exists "own tasks" on public.tasks;
-create policy "own tasks" on public.tasks
-  for all using (user_id = auth.uid())
-  with check (
-    user_id = auth.uid()
-    and (website_id is null or exists (
-      select 1 from public.websites w where w.id = website_id and w.user_id = auth.uid()))
-  );
+-- Members: everyone on the team sees the directory; owners manage it.
+-- Owners cannot demote/remove a founder unless they are a founder themselves.
+drop policy if exists members_read on public.members;
+create policy members_read on public.members for select using (public.is_member());
+drop policy if exists members_write on public.members;
+create policy members_write on public.members for insert with check (public.is_owner());
+drop policy if exists members_update on public.members;
+create policy members_update on public.members for update
+  using (public.is_owner() and (role not in ('founder','co_founder') or public.has_role(array['founder','co_founder'])))
+  with check (public.is_owner() and (role not in ('founder','co_founder') or public.has_role(array['founder','co_founder'])));
+drop policy if exists members_delete on public.members;
+create policy members_delete on public.members for delete
+  using (public.has_role(array['founder','co_founder']) and id <> auth.uid());
 
-drop policy if exists "own time entries" on public.time_entries;
-create policy "own time entries" on public.time_entries
-  for all using (user_id = auth.uid())
-  with check (
-    user_id = auth.uid()
-    and exists (select 1 from public.tasks t where t.id = task_id and t.user_id = auth.uid())
-  );
+drop policy if exists comp_all on public.member_compensation;
+create policy comp_all on public.member_compensation for all using (public.can_finance()) with check (public.can_finance());
 
-drop policy if exists "own credentials" on public.credentials;
-create policy "own credentials" on public.credentials
-  for all using (user_id = auth.uid())
-  with check (
-    user_id = auth.uid()
-    and exists (select 1 from public.websites w where w.id = website_id and w.user_id = auth.uid())
-  );
+drop policy if exists settings_read on public.company_settings;
+create policy settings_read on public.company_settings for select using (public.is_member());
+drop policy if exists settings_update on public.company_settings;
+create policy settings_update on public.company_settings for update using (public.is_owner()) with check (public.is_owner());
 
-drop policy if exists "own shares" on public.credential_shares;
-create policy "own shares" on public.credential_shares
-  for all using (user_id = auth.uid())
-  with check (
-    user_id = auth.uid()
-    and exists (select 1 from public.credentials c where c.id = credential_id and c.user_id = auth.uid())
-  );
+-- Catalog, CRM, projects, products: whole team reads; managers write.
+do $$
+declare t text;
+begin
+  foreach t in array array['services','clients','leads','projects','project_members','products']
+  loop
+    execute format('drop policy if exists %I_read on public.%I', t, t);
+    execute format('create policy %I_read on public.%I for select using (public.is_member())', t, t);
+    execute format('drop policy if exists %I_write on public.%I', t, t);
+    execute format('create policy %I_write on public.%I for all using (public.can_manage()) with check (public.can_manage())', t, t);
+  end loop;
+end $$;
 
--- Activity log is append-only from the app: read + insert, no update/delete.
-drop policy if exists "read own activity" on public.activity_log;
-create policy "read own activity" on public.activity_log
-  for select using (user_id = auth.uid());
+-- Tasks: anyone can create; assignee/creator or managers can edit.
+drop policy if exists tasks_read on public.tasks;
+create policy tasks_read on public.tasks for select using (public.is_member());
+drop policy if exists tasks_insert on public.tasks;
+create policy tasks_insert on public.tasks for insert with check (public.is_member());
+drop policy if exists tasks_update on public.tasks;
+create policy tasks_update on public.tasks for update
+  using (public.can_manage() or assignee_id = auth.uid() or created_by = auth.uid())
+  with check (public.is_member());
+drop policy if exists tasks_delete on public.tasks;
+create policy tasks_delete on public.tasks for delete using (public.can_manage() or created_by = auth.uid());
 
-drop policy if exists "insert own activity" on public.activity_log;
-create policy "insert own activity" on public.activity_log
-  for insert with check (user_id = auth.uid());
+-- Time: you log your own; managers and finance see everyone's.
+drop policy if exists time_read on public.time_entries;
+create policy time_read on public.time_entries for select
+  using (member_id = auth.uid() or public.can_manage() or public.can_finance());
+drop policy if exists time_insert on public.time_entries;
+create policy time_insert on public.time_entries for insert
+  with check (public.is_member() and (member_id = auth.uid() or public.can_manage()));
+drop policy if exists time_modify on public.time_entries;
+create policy time_modify on public.time_entries for update
+  using (member_id = auth.uid() or public.is_owner()) with check (member_id = auth.uid() or public.is_owner());
+drop policy if exists time_delete on public.time_entries;
+create policy time_delete on public.time_entries for delete using (member_id = auth.uid() or public.is_owner());
+
+-- Invoices & items: finance writes; managers can also read (to see what's billed).
+drop policy if exists invoices_read on public.invoices;
+create policy invoices_read on public.invoices for select using (public.can_finance() or public.can_manage());
+drop policy if exists invoices_write on public.invoices;
+create policy invoices_write on public.invoices for all using (public.can_finance()) with check (public.can_finance());
+drop policy if exists items_read on public.invoice_items;
+create policy items_read on public.invoice_items for select using (public.can_finance() or public.can_manage());
+drop policy if exists items_write on public.invoice_items;
+create policy items_write on public.invoice_items for all using (public.can_finance()) with check (public.can_finance());
+
+-- Payments & payroll: finance only.
+drop policy if exists payments_all on public.payments;
+create policy payments_all on public.payments for all using (public.can_finance()) with check (public.can_finance());
+drop policy if exists payroll_all on public.payroll;
+create policy payroll_all on public.payroll for all using (public.can_finance()) with check (public.can_finance());
+
+-- Expenses: anyone submits (as pending); finance approves and sees all.
+drop policy if exists expenses_read on public.expenses;
+create policy expenses_read on public.expenses for select using (public.can_finance() or submitted_by = auth.uid());
+drop policy if exists expenses_insert on public.expenses;
+create policy expenses_insert on public.expenses for insert
+  with check (public.is_member() and submitted_by = auth.uid() and (public.can_finance() or status = 'pending'));
+drop policy if exists expenses_update on public.expenses;
+create policy expenses_update on public.expenses for update
+  using (public.can_finance() or (submitted_by = auth.uid() and status = 'pending'))
+  with check (public.can_finance() or (submitted_by = auth.uid() and status = 'pending'));
+drop policy if exists expenses_delete on public.expenses;
+create policy expenses_delete on public.expenses for delete
+  using (public.can_finance() or (submitted_by = auth.uid() and status = 'pending'));
+
+-- Subscriptions: managers + finance.
+drop policy if exists subs_all on public.subscriptions;
+create policy subs_all on public.subscriptions for all
+  using (public.can_manage() or public.can_finance()) with check (public.can_manage() or public.can_finance());
+
+-- Vault: the whole team can use credentials; managers maintain them.
+drop policy if exists creds_read on public.credentials;
+create policy creds_read on public.credentials for select using (public.is_member());
+drop policy if exists creds_write on public.credentials;
+create policy creds_write on public.credentials for all using (public.can_manage()) with check (public.can_manage());
+drop policy if exists shares_read on public.credential_shares;
+create policy shares_read on public.credential_shares for select using (public.is_member());
+drop policy if exists shares_insert on public.credential_shares;
+create policy shares_insert on public.credential_shares for insert with check (public.is_member());
+drop policy if exists shares_modify on public.credential_shares;
+create policy shares_modify on public.credential_shares for update using (public.can_manage() or shared_by = auth.uid());
+drop policy if exists shares_delete on public.credential_shares;
+create policy shares_delete on public.credential_shares for delete using (public.can_manage());
+
+-- Activity: append-only. Owners read everything; others read their own.
+drop policy if exists activity_read on public.activity_log;
+create policy activity_read on public.activity_log for select using (public.is_owner() or actor_id = auth.uid());
+drop policy if exists activity_insert on public.activity_log;
+create policy activity_insert on public.activity_log for insert with check (public.is_member() and actor_id = auth.uid());
+
+-- =====================================================================
+-- 14. Privileges (RLS decides WHICH rows; GRANTs decide table access)
+-- =====================================================================
+revoke all on all tables in schema public from anon;
+grant usage on schema public to authenticated;
+
+grant select, insert, update, delete on
+  public.members, public.member_compensation, public.services, public.clients, public.leads,
+  public.projects, public.project_members, public.tasks, public.time_entries, public.products,
+  public.invoices, public.invoice_items, public.payments, public.expenses, public.subscriptions,
+  public.payroll, public.credentials, public.credential_shares
+  to authenticated;
+grant select, update on public.company_settings to authenticated;
+grant select on public.invoice_summary to authenticated;
+grant select, insert on public.activity_log to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+
+grant execute on function public.claim_founder(text), public.company_has_members(),
+  public.next_invoice_number(), public.is_member(), public.has_role(text[]),
+  public.current_app_role(), public.is_owner(), public.can_manage(), public.can_finance()
+  to authenticated;

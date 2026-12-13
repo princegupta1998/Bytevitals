@@ -1,104 +1,128 @@
 import type { Metadata } from "next";
 import { Plus, Search, ShieldCheck } from "lucide-react";
-import { createCredentialWithWebsite } from "@/actions/credentials";
-import { CredentialCard } from "@/components/credential-card";
+import { createCredential } from "@/actions/credentials";
+import { CredentialCard, CredentialFields } from "@/components/credential-card";
 import { FilterForm } from "@/components/filter-form";
-import { CredentialFormDialog } from "@/components/forms";
-import { Button, EmptyState, Input, PageHeader, Select } from "@/components/ui";
-import type { SearchParams } from "@/lib/queries";
-import { requireUser } from "@/lib/supabase/server";
-import { CREDENTIAL_KINDS, type Credential, type CredentialShare } from "@/lib/types";
-import { escapeFilter } from "@/lib/utils";
+import { FormDialog } from "@/components/form-dialog";
+import { Button, EmptyState, Input, PageHeader, Select, StatCard } from "@/components/ui";
+import { CREDENTIAL_KINDS } from "@/lib/constants";
+import { getClientOptions, getProjectOptions } from "@/lib/data";
+import { can } from "@/lib/permissions";
+import { requireMember } from "@/lib/supabase/server";
+import type { Credential, CredentialShare } from "@/lib/types";
+import { byId, escapeFilter } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Credential vault" };
 
-type Row = Credential & { website: { id: string; name: string } | null };
-
-export default async function VaultPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+export default async function VaultPage({ searchParams }: { searchParams: Promise<{ q?: string; client?: string; kind?: string }> }) {
+  const { supabase, member } = await requireMember();
   const sp = await searchParams;
-  const q = typeof sp.q === "string" ? sp.q.trim() : "";
-  const kind = typeof sp.kind === "string" ? sp.kind : "";
-  const website = typeof sp.website === "string" ? sp.website : "";
-  const { supabase } = await requireUser();
+  const manage = can(member.role, "vault.manage");
+  const [clients, projects] = await Promise.all([getClientOptions(), getProjectOptions()]);
 
-  let query = supabase
-    .from("credentials")
-    .select("id, website_id, label, kind, login_url, username, notes, last_rotated_at, created_at, updated_at, website:websites(id, name)")
-    .order("label");
-  if (q) {
-    const s = escapeFilter(q);
-    query = query.or(`label.ilike.%${s}%,username.ilike.%${s}%,login_url.ilike.%${s}%,notes.ilike.%${s}%`);
+  let q = supabase.from("credentials").select("*").order("label");
+  if (sp.client === "internal") q = q.is("client_id", null);
+  else if (sp.client) q = q.eq("client_id", sp.client);
+  if (sp.kind) q = q.eq("kind", sp.kind);
+  if (sp.q) {
+    const t = escapeFilter(sp.q);
+    q = q.or(`label.ilike.%${t}%,username.ilike.%${t}%,login_url.ilike.%${t}%`);
   }
-  if (kind) query = query.eq("kind", kind);
-  if (website) query = query.eq("website_id", website);
+  const [{ data }, { data: shareRows }] = await Promise.all([q, supabase.from("credential_shares").select("*").order("shared_at", { ascending: false })]);
+  const creds = (data ?? []) as Credential[];
+  const shares = (shareRows ?? []) as CredentialShare[];
+  const byCred = new Map<string, CredentialShare[]>();
+  for (const s of shares) byCred.set(s.credential_id, [...(byCred.get(s.credential_id) ?? []), s]);
+  const clientMap = byId(clients);
+  const credMap = byId(creds);
+  const activeShares = shares.filter((s) => !s.revoked_at);
+  const stale = shares.filter((s) => {
+    const c = credMap.get(s.credential_id);
+    return s.revoked_at && c && new Date(c.last_rotated_at) < new Date(s.revoked_at);
+  });
 
-  const [{ data, error }, websitesRes] = await Promise.all([query, supabase.from("websites").select("id, name").order("name")]);
-  const creds = ((data ?? []) as unknown as Row[]).sort((a, b) =>
-    (a.website?.name ?? "").localeCompare(b.website?.name ?? "") || a.label.localeCompare(b.label),
-  );
-
-  const { data: sharesData } = creds.length
-    ? await supabase.from("credential_shares").select("*").in("credential_id", creds.map((c) => c.id)).order("shared_at", { ascending: false })
-    : { data: [] };
-  const shares = (sharesData ?? []) as CredentialShare[];
+  // Group by client
+  const groups = new Map<string, Credential[]>();
+  for (const c of creds) {
+    const k = c.client_id ? (clientMap.get(c.client_id)?.name ?? "Unknown client") : "Company / internal";
+    groups.set(k, [...(groups.get(k) ?? []), c]);
+  }
 
   return (
     <>
       <PageHeader
         title="Credential vault"
-        description="All saved logins across your websites."
+        description="Client and company logins, encrypted. Every reveal and share is recorded in the activity log."
         actions={
-          <CredentialFormDialog
-            websites={websitesRes.data ?? []}
-            action={createCredentialWithWebsite}
-            trigger={
-              <Button>
-                <Plus className="h-4 w-4" /> Add credential
-              </Button>
-            }
-          />
+          manage && (
+            <FormDialog
+              title="Save a login"
+              wide
+              action={createCredential}
+              trigger={
+                <Button>
+                  <Plus className="h-4 w-4" /> Add credential
+                </Button>
+              }
+            >
+              <CredentialFields clients={clients} projects={projects} />
+            </FormDialog>
+          )
         }
       />
 
-      <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-        <p>
-          Passwords are encrypted with AES-256-GCM using a key that only exists in your server environment. They are decrypted only when you click
-          reveal or copy, and every reveal is recorded in the activity log.
-        </p>
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="Saved logins" value={creds.length} icon={ShieldCheck} />
+        <StatCard label="Active shares" value={activeShares.length} hint="people outside who have access" />
+        <StatCard label="Revoked, not rotated" value={stale.length} hint={stale.length ? "change these passwords" : "all clear"} />
+        <StatCard label="Clients covered" value={new Set(creds.map((c) => c.client_id).filter(Boolean)).size} />
       </div>
 
-      <FilterForm className="mb-4 grid gap-2 rounded-lg border border-zinc-200 bg-white p-3 shadow-xs sm:grid-cols-[2fr_1fr_1fr]">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-          <Input name="q" defaultValue={q} placeholder="Search label, username, URL… (Enter)" className="pl-8" />
+      <FilterForm className="mb-5 flex flex-wrap gap-2">
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-zinc-400" />
+          <Input name="q" defaultValue={sp.q} placeholder="Search label, username, URL…" className="pl-8" />
         </div>
-        <Select name="website" defaultValue={website} aria-label="Website">
-          <option value="">All websites</option>
-          {(websitesRes.data ?? []).map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.name}
+        <Select name="client" defaultValue={sp.client ?? ""} className="w-48">
+          <option value="">All clients</option>
+          <option value="internal">Company / internal</option>
+          {clients.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
             </option>
           ))}
         </Select>
-        <Select name="kind" defaultValue={kind} aria-label="Type">
+        <Select name="kind" defaultValue={sp.kind ?? ""} className="w-44">
           <option value="">All types</option>
           {CREDENTIAL_KINDS.map((k) => (
-            <option key={k} value={k}>
-              {k}
-            </option>
+            <option key={k}>{k}</option>
           ))}
         </Select>
       </FilterForm>
 
-      {error ? (
-        <p className="rounded-md bg-red-50 p-4 text-sm text-red-700">Couldn’t load credentials: {error.message}</p>
-      ) : creds.length === 0 ? (
-        <EmptyState title="No credentials found" description="Add a credential here or from a website’s page." />
+      {creds.length === 0 ? (
+        <EmptyState title="No credentials found" description="Store WP admin, Shopify, hosting, DNS and tool logins here instead of chat threads." />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {creds.map((c) => (
-            <CredentialCard key={c.id} credential={c} website={c.website ?? undefined} shares={shares.filter((s) => s.credential_id === c.id)} />
+        <div className="space-y-8">
+          {[...groups.entries()].map(([name, items]) => (
+            <section key={name}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">
+                {name} <span className="font-normal text-zinc-400">· {items.length}</span>
+              </h2>
+              <div className="grid gap-4 xl:grid-cols-2">
+                {items.map((c) => (
+                  <CredentialCard
+                    key={c.id}
+                    credential={c}
+                    shares={byCred.get(c.id) ?? []}
+                    clientName={c.client_id ? clientMap.get(c.client_id)?.name : undefined}
+                    manage={manage}
+                    clients={clients}
+                    projects={projects}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}
